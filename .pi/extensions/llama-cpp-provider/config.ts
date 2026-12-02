@@ -72,6 +72,24 @@ const LEGACY_BASE_URL_ENV: Record<string, string> = {
   lmstudio: "LMSTUDIO_BASE_URL",
 };
 
+export const DEFAULT_LITELLM_BASE_URL = "http://127.0.0.1:4000/v1";
+
+/** Normalize an OpenAI-compatible base URL so it ends with `/v1` and has no
+ *  trailing slash (e.g. `http://host:4000` → `http://host:4000/v1`). */
+export function normalizeOpenAIBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  return /\/v1$/.test(trimmed) ? trimmed : `${trimmed}/v1`;
+}
+
+/** Resolve the LiteLLM proxy base URL from env (`LITELLM_BASE_URL`, falling
+ *  back to LiteLLM's official `LITELLM_API_BASE`). Returns undefined when
+ *  neither env var is set. */
+export function resolveLiteLLMBaseUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env.LITELLM_BASE_URL?.trim() || env.LITELLM_API_BASE?.trim();
+  return raw ? normalizeOpenAIBaseUrl(raw) : undefined;
+}
+
 /** Resolution order for the user-override file. First existing path wins. */
 export function resolveOverridePath(env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (env.LITTLE_CODER_MODELS_FILE) return env.LITTLE_CODER_MODELS_FILE;
@@ -135,13 +153,30 @@ function readIfPresent(path: string): { kind: "ok"; data: ModelsFile } | { kind:
 
 export function applyEnvOverrides(providers: Record<string, ProviderEntry>, env: NodeJS.ProcessEnv = process.env): Record<string, ProviderEntry> {
   const out: Record<string, ProviderEntry> = {};
+  const litellmBaseUrl = resolveLiteLLMBaseUrl(env);
   for (const [name, entry] of Object.entries(providers)) {
+    if (name === "litellm") {
+      const baseUrl = litellmBaseUrl ?? (entry.baseUrl ? normalizeOpenAIBaseUrl(entry.baseUrl) : DEFAULT_LITELLM_BASE_URL);
+      out[name] = baseUrl !== entry.baseUrl ? { ...entry, baseUrl } : entry;
+      continue;
+    }
     const envVar = LEGACY_BASE_URL_ENV[name];
     if (envVar && env[envVar]) {
       out[name] = { ...entry, baseUrl: env[envVar]! };
     } else {
       out[name] = entry;
     }
+  }
+  // Activate native LiteLLM provider automatically when any LITELLM_* env knob
+  // is configured, without adding clutter or port-4000 probes for users who do
+  // not run LiteLLM (issue #132).
+  if (!out.litellm && (litellmBaseUrl || env.LITELLM_API_KEY?.trim())) {
+    out.litellm = {
+      api: "openai-completions",
+      baseUrl: litellmBaseUrl ?? DEFAULT_LITELLM_BASE_URL,
+      apiKey: env.LITELLM_API_KEY?.trim() ? "$LITELLM_API_KEY" : "noop",
+      models: [],
+    };
   }
   return out;
 }
@@ -291,12 +326,32 @@ export function windowChange(
   return { from: registeredCtx, to: probed };
 }
 
-/** models.json stores apiKey as an ENV_VAR_NAME (see schema above); a value
- *  that names no env var is treated as a literal key (llama-swap setups often
- *  paste the raw key). Returns undefined when nothing usable is set. */
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** models.json stores apiKey as an ENV_VAR_NAME (or pi's `$ENV_VAR` /
+ *  `${ENV_VAR}` interpolation syntax); a bare value that names no env var is
+ *  treated as a literal key (llama-swap setups often paste the raw key).
+ *  Returns undefined when nothing usable is set. */
 export function resolveApiKey(configured: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!configured) return undefined;
+  const dollar = configured.match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/);
+  if (dollar) {
+    const value = env[dollar[1] ?? dollar[2]];
+    return value ? value : undefined;
+  }
   return env[configured] ?? configured;
+}
+
+/** Translate models.json's bare ENV_VAR_NAME convention into pi's `$ENV_VAR`
+ *  interpolation syntax when that env var is set, so pi resolves the secret
+ *  rather than sending the literal variable name. Values already using `$VAR`
+ *  or `!cmd`, or unset local placeholders, pass through unchanged. */
+export function providerApiKeyForPi(configured: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!configured || configured.startsWith("$") || configured.startsWith("!")) return configured;
+  if (ENV_VAR_NAME_RE.test(configured) && env[configured]) {
+    return `$${configured}`;
+  }
+  return configured;
 }
 
 export interface ProbeDeps {
@@ -473,4 +528,129 @@ export async function probeContextWindowAuto(
   deps: ProbeDeps & { modelId?: string } = {},
 ): Promise<number | undefined> {
   return (await probeContextWindow(baseUrl, deps)) ?? (await probeContextWindowViaModels(baseUrl, deps));
+}
+
+// ── LiteLLM proxy discovery (issue #132) ────────────────────────────────────
+// LiteLLM proxies expose models dynamically at `<root>/model/info` (rich
+// metadata: context window, max output, vision, reasoning, token costs) and
+// `<root>/v1/models` (OpenAI-compatible listing scoped to the caller's virtual
+// key). Both probes are best-effort and never throw.
+
+/** Derive the LiteLLM `/model/info` URL from an OpenAI-style baseUrl. */
+export function liteLLMModelInfoUrlFor(baseUrl: string): string {
+  const root = baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
+  return `${root}/model/info`;
+}
+
+/** Fetch `<root>/model/info` from a LiteLLM proxy, returning the parsed JSON
+ *  or undefined on any failure (401/403 on restricted virtual keys, server
+ *  down, timeout). */
+export async function fetchLiteLLMModelInfo(baseUrl: string, deps: ProbeDeps = {}): Promise<unknown | undefined> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const headers: Record<string, string> = {};
+  if (deps.apiKey) headers.Authorization = `Bearer ${deps.apiKey}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs ?? 1500);
+  try {
+    const res = await fetchImpl(liteLLMModelInfoUrlFor(baseUrl), { signal: ctrl.signal, headers });
+    if (!res.ok) return undefined;
+    return await res.json();
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function positiveNumber(v: unknown): number | undefined {
+  if (v === null || v === undefined || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function costPerMillion(perToken: unknown): number {
+  const n = positiveNumber(perToken);
+  if (n === undefined) return 0;
+  return Number((n * 1_000_000).toPrecision(12));
+}
+
+/** Build the LiteLLM model catalog by merging user-declared models with live
+ *  responses from `/model/info` and `/v1/models`.
+ *
+ *  - Declared models (from user `models.json`) come first and are never shadowed.
+ *  - When `/v1/models` succeeds, its ids define the models authorized for the
+ *    caller's virtual key; `/model/info` enriches them with context window,
+ *    max output tokens, vision/reasoning capabilities, and per-million costs,
+ *    while filtering out non-chat deployments (embeddings, audio, rerank, etc.).
+ *  - When `/v1/models` is unavailable, `/model/info` chat models are used directly.
+ *  - Unlike local `llamacpp`, even a single model from LiteLLM is registered,
+ *    because LiteLLM routes strictly by exact model id. */
+export function discoverLiteLLMModels(
+  declared: ReadonlyArray<ProviderModelEntry>,
+  infoJson: unknown,
+  listJson: unknown,
+  fallbackWindow = 32768,
+): ProviderModelEntry[] {
+  const infoItems = Array.isArray((infoJson as { data?: unknown[] } | null)?.data)
+    ? (infoJson as { data: any[] }).data
+    : [];
+  const infoById = new Map<string, ProviderModelEntry>();
+  const nonChatIds = new Set<string>();
+
+  for (const item of infoItems) {
+    const id = typeof item?.model_name === "string" ? item.model_name.trim() : "";
+    if (!id || infoById.has(id) || nonChatIds.has(id)) continue;
+    const mi = item?.model_info && typeof item.model_info === "object" ? item.model_info : {};
+    const mode = typeof mi.mode === "string" ? mi.mode.trim().toLowerCase() : "";
+    if (mode && mode !== "chat") {
+      nonChatIds.add(id);
+      continue;
+    }
+    const contextWindow = positiveNumber(mi.max_input_tokens) ?? fallbackWindow;
+    const maxTokens = positiveNumber(mi.max_output_tokens) ?? positiveNumber(mi.max_tokens) ?? 4096;
+    const reasoning = mi.supports_reasoning === true;
+    const input: ("text" | "image")[] = mi.supports_vision === true ? ["text", "image"] : ["text"];
+    const cost = {
+      input: costPerMillion(mi.input_cost_per_token),
+      output: costPerMillion(mi.output_cost_per_token),
+      cacheRead: costPerMillion(mi.cache_read_input_token_cost),
+      cacheWrite: costPerMillion(mi.cache_creation_input_token_cost),
+    };
+    infoById.set(
+      id,
+      fillModelDefaults({ id, name: id, reasoning, input, contextWindow, maxTokens, cost }, "litellm", infoById.size),
+    );
+  }
+
+  const listItems = Array.isArray((listJson as { data?: unknown[] } | null)?.data)
+    ? (listJson as { data: any[] }).data
+    : [];
+  const listIds: string[] = [];
+  const seenList = new Set<string>();
+  for (const item of listItems) {
+    const id = typeof item?.id === "string" ? item.id.trim() : "";
+    if (!id || seenList.has(id)) continue;
+    seenList.add(id);
+    listIds.push(id);
+  }
+
+  const out: ProviderModelEntry[] = [...declared];
+  const known = new Set(declared.map((m) => m.id));
+
+  if (listIds.length > 0) {
+    for (const id of listIds) {
+      if (known.has(id) || nonChatIds.has(id)) continue;
+      known.add(id);
+      const enriched = infoById.get(id);
+      out.push(enriched ?? fillModelDefaults({ id, contextWindow: fallbackWindow }, "litellm", out.length));
+    }
+  } else {
+    for (const [id, entry] of infoById) {
+      if (known.has(id)) continue;
+      known.add(id);
+      out.push(entry);
+    }
+  }
+
+  return out;
 }
