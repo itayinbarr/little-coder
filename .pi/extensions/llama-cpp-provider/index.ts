@@ -5,12 +5,15 @@ import {
   contextWindowFromModelList,
   defaultModelIdFor,
   discoveredModels,
+  discoverLiteLLMModels,
+  fetchLiteLLMModelInfo,
   fetchModelList,
   formatContextWindow,
   isRouterListing,
   loadProviders,
   probeContextWindow,
   probeContextWindowAuto,
+  providerApiKeyForPi,
   resolveApiKey,
   windowChange,
   withContextWindow,
@@ -23,7 +26,8 @@ import {
 //   2. $LITTLE_CODER_MODELS_FILE (if set), else
 //      $XDG_CONFIG_HOME/little-coder/models.json, else
 //      $HOME/.config/little-coder/models.json     (user override; per-provider replace)
-//   3. LLAMACPP_BASE_URL / OLLAMA_BASE_URL env    (per-provider baseUrl override)
+//   3. LLAMACPP_BASE_URL / OLLAMA_BASE_URL / LMSTUDIO_BASE_URL /
+//      LITELLM_BASE_URL (or LITELLM_API_BASE) + LITELLM_API_KEY env overrides
 //
 // Issue #13: previously the model list was hardcoded here and models.json was
 // only documentation, which made any user edit a no-op until they forked.
@@ -114,9 +118,24 @@ export default async function (pi: ExtensionAPI) {
       }
     }
 
+    if (!probeDisabled && name === "litellm") {
+      const resolvedKey = resolveApiKey(entry.apiKey);
+      const opts = {
+        timeoutMs: Number(process.env.LITTLE_CODER_CTX_PROBE_TIMEOUT_MS) || undefined,
+        apiKey: resolvedKey && resolvedKey !== "noop" ? resolvedKey : undefined,
+      };
+      const [infoJson, listJson] = await Promise.all([
+        fetchLiteLLMModelInfo(entry.baseUrl, opts),
+        fetchModelList(entry.baseUrl, opts),
+      ]);
+      const fallbackWindow = models[0]?.contextWindow ?? 32768;
+      models = discoverLiteLLMModels(models, infoJson, listJson, fallbackWindow);
+    }
+
+    const piApiKey = providerApiKeyForPi(entry.apiKey);
     pi.registerProvider(name, {
       baseUrl: entry.baseUrl,
-      apiKey: entry.apiKey,
+      apiKey: piApiKey,
       api: entry.api,
       models,
     });
@@ -124,7 +143,7 @@ export default async function (pi: ExtensionAPI) {
     if (name === "llamacpp") {
       llamacpp = {
         baseUrl: entry.baseUrl,
-        apiKey: entry.apiKey,
+        apiKey: piApiKey,
         api: entry.api,
         models,
         // The window we believe the ACTIVE model has. models[0] was only ever

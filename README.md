@@ -62,6 +62,7 @@ little-coder --model anthropic/claude-haiku-4-5
 little-coder --model openai/gpt-4o-mini "What does this codebase do?"
 little-coder --model ollama/qwen3.5             # local Ollama
 little-coder --model lmstudio/local-model       # local LM Studio (whatever model you have loaded)
+little-coder --model litellm/<model-id>         # LiteLLM proxy (auto-discovers served models)
 little-coder --list-models                      # see everything pi knows about
 ```
 
@@ -112,6 +113,8 @@ export LMSTUDIO_API_KEY=noop
 
 `LLAMACPP_BASE_URL`, `OLLAMA_BASE_URL`, and `LMSTUDIO_BASE_URL` override the defaults (`http://127.0.0.1:8888/v1`, `http://127.0.0.1:11434/v1`, `http://127.0.0.1:1234/v1`).
 
+For a [LiteLLM](https://www.litellm.ai/) proxy, set `LITELLM_BASE_URL` (or `LITELLM_API_BASE`, default `http://127.0.0.1:4000/v1`) and/or `LITELLM_API_KEY` — little-coder registers a native `litellm` provider and auto-discovers the models it serves.
+
 For cloud providers, set the standard env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.) and pi will discover it.
 
 ## Local model setup (optional)
@@ -161,6 +164,18 @@ ollama pull qwen3.5        # 9.7B — the paper's model
    little-coder --model lmstudio/local-model
    ```
    The shipped `lmstudio/local-model` id routes to whatever model LM Studio currently has loaded — no extra config needed for the single-model case. If you serve on a non-default port, set `LMSTUDIO_BASE_URL=http://127.0.0.1:<port>/v1`. To target a specific model when you have several loaded, add an entry to `~/.config/little-coder/models.json` (see **Configuring models** below).
+
+**Option D — LiteLLM proxy** (local or centrally hosted team gateway):
+
+```bash
+export LITELLM_BASE_URL=http://litellm.internal:4000   # or LITELLM_API_BASE (with or without /v1; default http://127.0.0.1:4000/v1)
+export LITELLM_API_KEY=sk-...                          # omit for an unauthenticated local proxy
+
+little-coder --list-models                             # lists models discovered from the proxy
+little-coder --model litellm/<model-id>
+```
+
+At startup, little-coder queries `/v1/models` and `/model/info` on the proxy to register the models available to your key along with their context windows, output limits, vision/reasoning flags, and token costs — no `models.json` edits or `--with-pi-extensions` required. You can still declare explicit `litellm` entries (or a `"default": "litellm/<model-id>"`) in `~/.config/little-coder/models.json` to pin static models or custom settings.
 
 **Serving from another machine on your LAN.** Each provider's `*_BASE_URL` env var accepts any host, not just `127.0.0.1`, so you can run inference on a beefier box and connect from a laptop or another device on the same WiFi.
 
@@ -263,7 +278,7 @@ Example — switch the llama.cpp port and bump `qwen3.6-35b-a3b` to a 150K conte
 
 Then verify with `little-coder --list-models` — you should see your overridden entry.
 
-`LLAMACPP_BASE_URL`, `OLLAMA_BASE_URL`, and `LMSTUDIO_BASE_URL` env vars still beat both files for those three providers.
+`LLAMACPP_BASE_URL`, `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL`, and `LITELLM_BASE_URL` (`LITELLM_API_BASE`) env vars still beat both files for those providers.
 
 ### Any OpenAI-compatible server (e.g. MLX / omlx)
 
