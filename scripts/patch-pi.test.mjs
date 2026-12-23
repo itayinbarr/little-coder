@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { applyPiPatches, resolvePiRoot, PATCHES, repairJsonControlChars } from "./patch-pi.mjs";
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // These tests are the upgrade safety-net for our pi source patches.
 //
 // A source patch can silently stop suppressing pi's UI marker when pi is
@@ -61,6 +63,81 @@ describe("pi runtime patches", () => {
     // The literal only survives inside our explanatory comment, never as the
     // rendered fallback (`: "Operation aborted";`).
     expect(src.includes(': "Operation aborted";')).toBe(false);
+  });
+});
+
+// ── confirm-dialog flash: freeze the working spinner while a dialog is open ─
+//
+// Repro (man-in-the-loop, scripts/repro-confirm-flash.mjs, since removed):
+// with a tall confirm dialog the working spinner sits above the terminal
+// viewport; its 80ms Loader tick is a change pi-tui cannot diff in place, so
+// every tick triggered a full-screen clear+redraw — 104 clears at ~82ms
+// intervals, i.e. the dialog flashing ~12x/second. The patch stops the Loader
+// while the dialog is open and resumes it after.
+describe("spinner freeze during extension dialogs", () => {
+  /** A fake InteractiveMode `this` plus a real pi-tui Loader as the spinner. */
+  async function makeHarness() {
+    const piRoot = resolvePiRoot();
+    const { Loader } = await import(
+      // pi-tui is nested under the pi package; resolve it the same way the
+      // patch target module does.
+      `file://${join(piRoot, "node_modules/@earendil-works/pi-tui/dist/index.js")}`
+    );
+    const { initTheme } = await import(
+      pathToFileURL(join(piRoot, "dist/modes/interactive/theme/theme.js")).href
+    );
+    initTheme("dark");
+    const { InteractiveMode } = await import(
+      pathToFileURL(join(piRoot, "dist/modes/interactive/interactive-mode.js")).href
+    );
+    const renders = [];
+    const ui = { setFocus() {}, requestRender() { renders.push(Date.now()); } };
+    const spinner = new Loader(ui, (s) => s, (s) => s, "Working…");
+    const self = {
+      extensionSelector: undefined,
+      _selectorPausedIndicator: undefined,
+      activeStatusIndicator: spinner,
+      editorContainer: { clear() {}, addChild() {} },
+      editor: { dispose() {} },
+      ui,
+    };
+    return { InteractiveMode, spinner, self, renders };
+  }
+
+  it("freezes the spinner while the dialog is open, resumes after", async () => {
+    const { InteractiveMode, spinner, self, renders } = await makeHarness();
+    // The dialog is open and stays open (promise intentionally not awaited).
+    InteractiveMode.prototype.showExtensionSelector.call(self, "About to execute:\n\npython3 x.py", ["Yes", "No"], {});
+    expect(spinner.intervalId, "spinner animation must be stopped while the dialog is open").toBe(null);
+    const rendersWhileOpen = renders.length;
+    await sleep(300); // ~3 spinner ticks worth of time
+    expect(renders.length, "no animation-driven renders while the dialog is open").toBe(rendersWhileOpen);
+
+    InteractiveMode.prototype.hideExtensionSelector.call(self);
+    expect(spinner.intervalId, "spinner animation must resume after the dialog closes").not.toBe(null);
+    await sleep(300);
+    expect(renders.length, "spinner must be animating again after the dialog closes").toBeGreaterThan(rendersWhileOpen);
+    spinner.stop();
+  });
+
+  it("does not resume a spinner that was replaced while the dialog was open", async () => {
+    const { InteractiveMode, spinner, self } = await makeHarness();
+    InteractiveMode.prototype.showExtensionSelector.call(self, "t", ["Yes", "No"], {});
+    expect(spinner.intervalId).toBe(null);
+    // The agent finished / state changed while the dialog was open: pi
+    // replaces (and disposes) the status indicator. The frozen old spinner
+    // must NOT be restarted by hideExtensionSelector.
+    self.activeStatusIndicator = undefined;
+    InteractiveMode.prototype.hideExtensionSelector.call(self);
+    expect(spinner.intervalId, "a disposed/replaced indicator must stay stopped").toBe(null);
+    spinner.stop();
+  });
+
+  it("hide without a shown dialog is a no-op", async () => {
+    const { InteractiveMode, spinner, self } = await makeHarness();
+    spinner.stop();
+    InteractiveMode.prototype.hideExtensionSelector.call(self);
+    expect(spinner.intervalId, "nothing to resume when no dialog was shown").toBe(null);
   });
 });
 

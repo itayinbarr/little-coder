@@ -2,6 +2,11 @@
 
 All notable changes to little-coder are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and little-coder's public interface (CLI, providers, tools, skills) follows semver starting at `v0.0.1` post-rename.
 
+## [Unreleased]
+
+### Fixed
+- **The permission-gate confirm dialog no longer flashes.** When the agent proposed a medium-or-larger command (a python script, a long flag chain), the Yes/No dialog was unreadable — the screen tore ~12 times a second for as long as the dialog was open, and the only way through was to press Enter blind. Measured, not guessed: a man-in-the-loop repro driving the real pi-tui with the real dialog component recorded 104 full-screen clears at 82ms intervals while the dialog was open, and zero without it. The mechanism is a diff-renderer limitation with a timing twist. pi-tui redraws only changed lines *inside the viewport*; when the rendered content is taller than the terminal it falls back to a full-screen clear+replay. A tall dialog (the command text in the title) pushes the total past the screen height, which pushes the working spinner — still animating, because the agent is "working" while `beforeToolCall` waits for you — above the viewport. Every one of its 80ms animation ticks is then a change the renderer cannot diff in place, so every tick clears and replays the whole screen. Short commands kept the total under the screen height, the spinner stayed visible, and the diff path worked — which is why the bug looked size-dependent and why it never reproduced in a short session. The fix is a [`patch-pi.mjs`](scripts/patch-pi.mjs) patch: the working spinner's animation is stopped while an extension dialog is open (the frame stays on screen, just static) and resumed when the dialog closes — but only the indicator that was actually frozen, and only if it is still the active one, so an indicator replaced mid-dialog keeps its own lifecycle. Behavioral tests drive the patched `showExtensionSelector`/`hideExtensionSelector` with a real `Loader` and assert zero animation-driven renders while the dialog is open.
+
 ## [v1.20.0] - 2026-09-19
 
 ### Fixed
