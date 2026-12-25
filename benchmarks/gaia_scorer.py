@@ -10,45 +10,28 @@ from __future__ import annotations
 
 import re
 import string
-import unicodedata
 
 
-_ARTICLES = {"a", "an", "the"}
-_NUMBER_RE = re.compile(r"[-+]?\d*\.?\d+")
+_DROP_PUNCT = str.maketrans("", "", string.punctuation)
 
 
-def _strip_accents(s: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
-
-
-def _normalize_text(s: str) -> str:
-    s = _strip_accents(str(s)).lower()
-    # Drop punctuation
-    s = s.translate(str.maketrans("", "", string.punctuation))
-    # Drop articles
-    words = [w for w in s.split() if w not in _ARTICLES]
-    return " ".join(words).strip()
-
-
-def _is_numeric(s: str) -> bool:
-    return bool(_NUMBER_RE.fullmatch(str(s).strip().replace(",", "")))
-
-
-def _to_number(s: str) -> float:
-    return float(str(s).strip().replace(",", ""))
-
-
-def _numeric_match(a: str, b: str, tol: float = 1e-6) -> bool:
+def _as_float(s: str) -> float | None:
     try:
-        return abs(_to_number(a) - _to_number(b)) <= tol
-    except Exception:
-        return False
+        return float(s)
+    except ValueError:
+        return None
 
 
-def _split_list(s: str) -> list[str]:
-    # GAIA list answers are comma-separated; semicolons appear occasionally
-    parts = re.split(r"[;,]\s*", str(s).strip())
-    return [p.strip() for p in parts if p.strip()]
+def _answer_as_number(s: str) -> float:
+    # GAIA drops $, % and commas from the answer; anything still not a number
+    # becomes inf, as in the official scorer.
+    n = _as_float(s.replace("$", "").replace("%", "").replace(",", ""))
+    return float("inf") if n is None else n
+
+
+def _normalize_text(s: str, drop_punct: bool = True) -> str:
+    s = re.sub(r"\s", "", s).lower()
+    return s.translate(_DROP_PUNCT) if drop_punct else s
 
 
 def score(predicted: str, gold: str) -> tuple[bool, str]:
@@ -58,23 +41,31 @@ def score(predicted: str, gold: str) -> tuple[bool, str]:
     if gold is None or gold == "":
         return False, "gold is empty"
 
-    p_raw, g_raw = str(predicted).strip(), str(gold).strip()
-    if not p_raw:
+    p_raw, g_raw = str(predicted), str(gold)
+    if not p_raw.strip():
         return False, "predicted is empty"
 
-    # List answers
-    if "," in g_raw or ";" in g_raw:
-        p_list = sorted(_normalize_text(x) for x in _split_list(p_raw))
-        g_list = sorted(_normalize_text(x) for x in _split_list(g_raw))
-        if p_list == g_list:
-            return True, "list-match"
-        return False, f"list-mismatch pred={p_list} gold={g_list}"
-
-    # Numeric answers
-    if _is_numeric(g_raw):
-        if _is_numeric(p_raw) and _numeric_match(p_raw, g_raw):
+    # Numeric answers: exact float equality
+    g_num = _as_float(g_raw)
+    if g_num is not None:
+        if _answer_as_number(p_raw) == g_num:
             return True, "numeric-match"
         return False, f"numeric-mismatch pred={p_raw} gold={g_raw}"
+
+    # List answers: same length, compared item by item in order
+    if "," in g_raw or ";" in g_raw:
+        p_list, g_list = re.split(r"[,;]", p_raw), re.split(r"[,;]", g_raw)
+        if len(p_list) != len(g_list):
+            return False, f"list-length-mismatch pred={len(p_list)} gold={len(g_list)}"
+        for i, (p, g) in enumerate(zip(p_list, g_list)):
+            g_item = _as_float(g)
+            if g_item is not None:
+                ok = _answer_as_number(p) == g_item
+            else:
+                ok = _normalize_text(p, drop_punct=False) == _normalize_text(g, drop_punct=False)
+            if not ok:
+                return False, f"list-mismatch at item {i}: pred={p!r} gold={g!r}"
+        return True, "list-match"
 
     # String normalized match
     if _normalize_text(p_raw) == _normalize_text(g_raw):
