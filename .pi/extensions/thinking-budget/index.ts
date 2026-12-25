@@ -109,9 +109,13 @@ export default function (pi: ExtensionAPI) {
   });
 
   // A genuinely new user prompt ends the "forced off" window: restore the
-  // level the user actually had before the breach. Programmatic follow-ups
-  // (our nudge) do not emit an `input` event, so the restart turn stays off.
-  pi.on("input", async () => {
+  // level the user actually had before the breach. Our own nudge goes through
+  // pi.sendUserMessage, which ALSO emits `input` (source "extension"), so it
+  // has to be told apart: restoring on it switched thinking straight back on
+  // for the restart turn, which overran the budget again, which nudged again,
+  // forever (issue #131).
+  pi.on("input", async (event) => {
+    if ((event as { source?: string } | undefined)?.source === "extension") return;
     if (forcedOff) {
       if (priorLevel !== undefined) safeSetThinkingLevel(pi, priorLevel);
       forcedOff = false;

@@ -194,4 +194,46 @@ describe("quality-monitor turn_end", () => {
     expect(h.followUps).toHaveLength(0);
     expect(h.notifies).toHaveLength(0);
   });
+
+  // ── issue #142: a new prompt or /tree navigation starts a new stretch ─────
+  const readTurn = {
+    message: {
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", name: "read", arguments: { path: "README.md" } }],
+    },
+  };
+
+  it("still flags a verbatim repeat within the same stretch of work", async () => {
+    await fire(h, "tool_execution_start", { toolName: "read" });
+    await fire(h, "turn_end", readTurn);
+    await fire(h, "turn_end", readTurn);
+    expect(h.followUps).toHaveLength(1);
+    expect(h.notifies.join("\n")).toMatch(/repeated/i);
+  });
+
+  it("does not flag the first call after a /tree navigation as a repeat (#142)", async () => {
+    await fire(h, "tool_execution_start", { toolName: "read" });
+    await fire(h, "turn_end", readTurn);
+    await fire(h, "session_tree", { newLeafId: "a", oldLeafId: "b" });
+    await fire(h, "input", { text: "edited first prompt", source: "interactive" });
+    await fire(h, "turn_end", readTurn);
+    expect(h.followUps).toHaveLength(0);
+    expect(h.notifies).toHaveLength(0);
+  });
+
+  it("does not flag the first call of a new user prompt as a repeat (#142)", async () => {
+    await fire(h, "tool_execution_start", { toolName: "read" });
+    await fire(h, "turn_end", readTurn);
+    await fire(h, "input", { text: "now do the same for docs/", source: "interactive" });
+    await fire(h, "turn_end", readTurn);
+    expect(h.followUps).toHaveLength(0);
+  });
+
+  it("an extension follow-up keeps the history, so a loop through it is still caught", async () => {
+    await fire(h, "tool_execution_start", { toolName: "read" });
+    await fire(h, "turn_end", readTurn);
+    await fire(h, "input", { text: "continue", source: "extension" });
+    await fire(h, "turn_end", readTurn);
+    expect(h.followUps).toHaveLength(1);
+  });
 });

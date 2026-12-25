@@ -27,6 +27,24 @@ export default function (pi: ExtensionAPI) {
     consecutiveFailures = 0;
   });
 
+  // The repeated-tool-call check compares this turn against the last one, which
+  // only means something inside one stretch of work. A new prompt from the user
+  // starts a new one, and so does moving around the session tree: after Esc and
+  // /tree back to the first prompt, the model's first `read` was flagged as
+  // "repeated its previous tool call verbatim" because the abandoned branch's
+  // last call was still remembered (issue #142). Our own corrections (and
+  // other extensions' follow-ups) come through as `input` too, with source
+  // "extension"; those continue the same work and keep the history.
+  pi.on("input", async (event) => {
+    if ((event as { source?: string } | undefined)?.source === "extension") return;
+    previousToolCalls = [];
+    consecutiveFailures = 0;
+  });
+  pi.on("session_tree", async () => {
+    previousToolCalls = [];
+    consecutiveFailures = 0;
+  });
+
   pi.on("turn_end", async (event, ctx) => {
     const message = (event as any).message;
     if (!message) return;

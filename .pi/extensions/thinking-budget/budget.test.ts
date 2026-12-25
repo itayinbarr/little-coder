@@ -183,6 +183,27 @@ describe("thinking-budget recovery (issue #8)", () => {
     expect(h.level()).toBe("medium");
   });
 
+  it("our own nudge arriving as extension input does not re-enable thinking (#131)", async () => {
+    const h = makeHarness("high");
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(1000)), h.ctx); // breach
+    expect(h.level()).toBe("off");
+
+    // pi.sendUserMessage emits `input` with source "extension". Treating it as
+    // a new user task restored "high" for the restart turn: the infinite
+    // think/abort loop krisrok reported.
+    await fire(h.pi, "input", { text: h.followUps[0], source: "extension" }, h.ctx);
+    expect(h.level()).toBe("off");
+    await fire(h.pi, "agent_start", {}, h.ctx);
+    await fire(h.pi, "turn_start", {}, h.ctx);
+    expect(h.level()).toBe("off");
+
+    // A real prompt afterwards still restores the user's level.
+    await fire(h.pi, "input", { text: "next task", source: "interactive" }, h.ctx);
+    expect(h.level()).toBe("high");
+  });
+
   it("a fresh task (no prior breach) is never forced off", async () => {
     const h = makeHarness("low");
     setupExtension(h.pi as any);
