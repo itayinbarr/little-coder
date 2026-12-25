@@ -1,10 +1,16 @@
 name: CI
 
-# Cheap install sanity check on every push/PR. `npm ci` verifies that every
-# lockfile entry is resolvable and matches its pinned `resolved`+`integrity`
-# before extracting anything, so a lockfile regression (e.g. lockfile entries
-# missing their `integrity`) fails CI instead of every user's
-# `npm install -g little-coder`.
+# Every push/PR: install, tests, typecheck.
+#
+# `npm ci` verifies that every lockfile entry is resolvable and matches its
+# pinned `resolved`+`integrity` before extracting anything, so a lockfile
+# regression (e.g. lockfile entries missing their `integrity`) fails CI instead
+# of every user's `npm install -g little-coder`.
+#
+# The tests include scripts/patch-pi.test.mjs, which fails the moment the
+# installed pi stops matching a runtime patch. Until v1.21.0 this workflow ran
+# `npm ci` only, so a PR could not tell whether it broke anything; the full
+# suite ran for the first time at release, in publish.yml.
 
 on:
   push:
@@ -12,8 +18,8 @@ on:
   pull_request:
 
 jobs:
-  npm-ci:
-    name: npm ci
+  test:
+    name: npm ci, test, typecheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -25,4 +31,10 @@ jobs:
           cache: 'npm'
 
       # --ignore-scripts: don't download playwright browsers on every CI run.
+      # The browser tests skip themselves without chromium; publish.yml
+      # installs it and runs them before every release.
       - run: npm ci --ignore-scripts
+
+      - run: npm test
+
+      - run: npm run typecheck

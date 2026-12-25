@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { skillPackDir } from "../_shared/skills-root.ts";
 import { parseSkillFile } from "./frontmatter.ts";
-import { injectionResult, makeDedupe } from "../_shared/inject.ts";
+import { injectionResult, makeDedupe, userPrompt } from "../_shared/inject.ts";
 import { allowedToolSet, toolsAvailable } from "../_shared/allowed-tools.ts";
 
 // ── Tool-skill registry ─────────────────────────────────────────────────
@@ -344,8 +344,8 @@ export default function (pi: ExtensionAPI) {
       if (!recentToolCalls.includes(t)) recentToolCalls.unshift(t);
     }
 
-    const selected = selectSkills(event.prompt ?? "", budget, allowed);
-    const researchTask = looksLikeResearchTask(event.prompt ?? "");
+    const selected = selectSkills(userPrompt(event), budget, allowed);
+    const researchTask = looksLikeResearchTask(userPrompt(event));
 
     if (selected.length === 0 && !researchTask) return;
 

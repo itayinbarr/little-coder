@@ -397,7 +397,7 @@ if (process.env.PI_SKIP_VERSION_CHECK === undefined) {
 }
 
 // ---- 8. Force pi's global quietStartup + pin lastChangelogVersion ----
-// Two non-destructive merges into ~/.pi/agent/settings.json (or the dir pointed
+// Three non-destructive merges into ~/.pi/agent/settings.json (or the dir pointed
 // to by PI_CODING_AGENT_DIR):
 //
 //   1. quietStartup: true
@@ -461,6 +461,21 @@ if (!isSubagent) try {
   if (bundledPiVersion && globalSettings.lastChangelogVersion !== bundledPiVersion) {
     globalSettings.lastChangelogVersion = bundledPiVersion;
     mutated = true;
+  }
+  //   3. compaction.modelOverrides for little-coder's own models: pi's default
+  //      compaction keeps the newest 20k tokens, which on a 32k window leaves
+  //      nothing to summarize until the window is already full. See
+  //      bin/compaction-settings.mjs. Entries and values the user set win.
+  try {
+    const { mergeCompactionOverrides, registryModelKeys } = await import("./compaction-settings.mjs");
+    const userModelsPath = resolveUserModelsPath();
+    const keys = registryModelKeys(
+      readJsonSafe(join(pkgRoot, "models.json")),
+      userModelsPath ? readJsonSafe(userModelsPath) : undefined,
+    );
+    if (mergeCompactionOverrides(globalSettings, keys)) mutated = true;
+  } catch {
+    // best-effort, like the rest of this step
   }
   if (mutated) {
     writeFileSync(globalSettingsPath, JSON.stringify(globalSettings, null, 2));

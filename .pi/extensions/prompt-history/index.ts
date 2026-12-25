@@ -115,7 +115,13 @@ export default function (pi: ExtensionAPI) {
     private kb: any;
     private tuiRef: any;
     constructor(tui: any, theme: any, keybindings: any, options?: any) {
-      super(tui, theme, keybindings, options);
+      // embedWorkingStatus puts the working spinner in the editor's top border,
+      // like pi's own default editor. A CustomEditor without it keeps pi's
+      // standalone spinner row ABOVE the editor, and a tall permission dialog
+      // then pushes that row out of the viewport, where every 80ms tick forces
+      // a full-screen redraw: the flashing confirm dialog (PR #147). Embedded,
+      // the spinner leaves the screen with the editor while a dialog is open.
+      super(tui, theme, keybindings, { embedWorkingStatus: true, ...options });
       this.kb = keybindings;
       this.tuiRef = tui;
     }

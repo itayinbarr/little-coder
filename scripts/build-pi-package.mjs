@@ -26,6 +26,12 @@ try {
 	process.exit(1);
 }
 const version = pkg.version;
+// The pi the package is built and tested against: the same range little-coder
+// itself depends on, so the two cannot drift apart on a pi bump.
+const piRange = pkg.dependencies?.["@earendil-works/pi-coding-agent"];
+if (typeof piRange !== "string" || piRange.length === 0) {
+	throw new Error("package.json has no @earendil-works/pi-coding-agent dependency to derive the pi range from");
+}
 const repoUrl = pkg.repository?.url ?? pkg.homepage ?? "https://github.com/itayinbarr/little-coder";
 // Normalize git+https://host/user/repo(.git) and https://host/user/repo to a browsable URL.
 const webRepoUrl = repoUrl
@@ -153,18 +159,18 @@ const piPackageJson = {
 	],
 	files: ["extensions/", "skills/", "UPSTREAM.json", "README.md"],
 	peerDependencies: {
-		"@earendil-works/pi-ai": "^0.83.0",
-		"@earendil-works/pi-coding-agent": "^0.83.0",
-		"@earendil-works/pi-tui": "^0.83.0",
+		"@earendil-works/pi-ai": piRange,
+		"@earendil-works/pi-coding-agent": piRange,
+		"@earendil-works/pi-tui": piRange,
 	},
 	pi: {
 		extensions: shippedExtensions.map((e) => `./extensions/${e}`),
 		skills: [],
 	},
 	devDependencies: {
-		"@earendil-works/pi-ai": "^0.83.0",
-		"@earendil-works/pi-coding-agent": "^0.83.0",
-		"@earendil-works/pi-tui": "^0.83.0",
+		"@earendil-works/pi-ai": piRange,
+		"@earendil-works/pi-coding-agent": piRange,
+		"@earendil-works/pi-tui": piRange,
 	},
 };
 

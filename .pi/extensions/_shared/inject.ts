@@ -85,3 +85,16 @@ export function makeDedupe(env: NodeJS.ProcessEnv = process.env): (block: string
     return true;
   };
 }
+
+/**
+ * The user's prompt for this run, or "" when there is none.
+ *
+ * Since pi 1.2.0 `before_agent_start` is a union on `messageType`: "user" runs
+ * carry `prompt`, while runs an extension starts with
+ * `pi.sendMessage(..., { triggerTurn: true })` carry a custom `message` and no
+ * prompt. Guidance keyed on the prompt has nothing to key on in the latter.
+ */
+export function userPrompt(event: { messageType?: string; prompt?: unknown }): string {
+  if (event.messageType !== undefined && event.messageType !== "user") return "";
+  return typeof event.prompt === "string" ? event.prompt : "";
+}

@@ -10,11 +10,11 @@ import { join } from "node:path";
 // provider is re-registered with the fresh window and the user is notified.
 
 function fakePi() {
-  const registers: { name: string; ctx: number | undefined }[] = [];
+  const registers: { name: string; ctx: number | undefined; models: any[] }[] = [];
   let modelSelect: ((event: any, ctx: any) => any) | undefined;
   const pi = {
     registerProvider(name: string, config: any) {
-      registers.push({ name, ctx: config.models?.[0]?.contextWindow });
+      registers.push({ name, ctx: config.models?.[0]?.contextWindow, models: config.models ?? [] });
     },
     on(event: string, handler: (event: any, ctx: any) => any) {
       if (event === "model_select") modelSelect = handler;
@@ -62,8 +62,10 @@ describe("llama-cpp-provider swap re-probe (issue #54)", () => {
       { ui: { notify: (m: string) => notes.push(m) } },
     );
 
-    // Swap re-registered llamacpp at the new window, with a notice.
-    expect(registers.filter((r) => r.name === "llamacpp").at(-1)?.ctx).toBe(131072);
+    // Swap re-registered llamacpp with the swapped-to model at the new window
+    // (only that model: its siblings keep their own windows, #121), with a notice.
+    const last = registers.filter((r) => r.name === "llamacpp").at(-1);
+    expect(last?.models.find((m) => m.id === "qwen3.8-27b")?.contextWindow).toBe(131072);
     expect(notes).toEqual(["context window updated 32k → 128k"]);
   });
 

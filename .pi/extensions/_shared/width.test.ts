@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { visibleWidth as piVisibleWidth } from "@earendil-works/pi-tui";
 import { stripAnsi, visibleWidth, truncateLineToWidth } from "./width.ts";
 
 describe("stripAnsi / visibleWidth", () => {
@@ -73,5 +74,19 @@ describe("wide characters", () => {
     const out = truncateLineToWidth("研究报告：仓库实际位于子目录", 10);
     expect(visibleWidth(out)).toBeLessThanOrEqual(10);
     expect(stripAnsi(out).endsWith("…")).toBe(true);
+  });
+  it("counts emoji the way pi-tui does, including ones a hand-written table missed", () => {
+    // ✅ (U+2705), ⭐ (U+2B50) and 🚀 (U+1F680) are two columns wide; the table
+    // from #133 counted them as one, enough to overflow by a column or two.
+    for (const s of ["✅ done", "⭐", "🚀 ship it", "中文 ✅"]) {
+      expect(visibleWidth(s)).toBe(piVisibleWidth(s));
+    }
+    expect(visibleWidth("✅")).toBe(2);
+  });
+  it("never truncates to a line pi-tui would call too wide", () => {
+    const line = "✅ 研究报告 🚀 sub-coder finished ⭐ 仓库实际位于子目录 ✅✅✅";
+    for (let w = 4; w < 40; w++) {
+      expect(piVisibleWidth(truncateLineToWidth(line, w))).toBeLessThanOrEqual(w);
+    }
   });
 });

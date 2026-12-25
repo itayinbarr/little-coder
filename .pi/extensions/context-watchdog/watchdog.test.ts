@@ -4,6 +4,7 @@ import setupWatchdog, {
   shouldCompactNow,
   compactionHelped,
   canCompactMidRun,
+  midRunTriggerArmed,
   classifyCompactionError,
   MIN_PROGRESS_PCT,
   RESUME_MESSAGE,
@@ -276,37 +277,49 @@ describe("shouldCompactNow", () => {
     }
   });
 
-  it("#115: headless queues a continuation when pi compacts on its own", async () => {
+  it("pi 1.x: registers no session_compact handler (pi continues the run itself, #141)", () => {
     const handlers: Record<string, Function> = {};
-    const sendUserMessage = vi.fn();
-    const pi = { on: (e: string, h: Function) => { handlers[e] = h; }, sendUserMessage };
+    const pi = { on: (e: string, h: Function) => { handlers[e] = h; }, sendUserMessage: vi.fn() };
     setupWatchdog(pi as any);
-
-    // pi's threshold compaction ends with `return this.agent.hasQueuedMessages()`,
-    // which the caller turns into agent.continue(). The queued message is the
-    // only thing that keeps a headless run alive across a compaction.
-    await handlers.session_compact({ reason: "threshold", willRetry: false }, { mode: "print" });
-    expect(sendUserMessage).toHaveBeenCalledWith(RESUME_MESSAGE, { deliverAs: "followUp" });
+    // A queued "continue the task" after pi's own mid-run compaction made the
+    // model resume twice, and after an end-of-run compaction it restarted a
+    // task that had already finished.
+    expect(handlers.session_compact).toBeUndefined();
   });
 
-  it("#115: does not queue on overflow recovery (pi retries that turn itself)", async () => {
-    const handlers: Record<string, Function> = {};
-    const sendUserMessage = vi.fn();
-    const pi = { on: (e: string, h: Function) => { handlers[e] = h; }, sendUserMessage };
-    setupWatchdog(pi as any);
-
-    await handlers.session_compact({ reason: "overflow", willRetry: true }, { mode: "print" });
-    expect(sendUserMessage).not.toHaveBeenCalled();
+  describe("midRunTriggerArmed", () => {
+    it("is off by default for providers that report usage honestly", () => {
+      expect(midRunTriggerArmed({}, "llamacpp")).toBe(false);
+      expect(midRunTriggerArmed({ LITTLE_CODER_COMPACT_AT_PERCENT: " " }, "llamacpp")).toBe(false);
+    });
+    it("is on when the threshold is set explicitly", () => {
+      expect(midRunTriggerArmed({ LITTLE_CODER_COMPACT_AT_PERCENT: "70" }, "llamacpp")).toBe(true);
+    });
+    it("stays on for a provider that reports post-truncation input (#128)", () => {
+      expect(midRunTriggerArmed({}, "ollama")).toBe(true);
+      expect(midRunTriggerArmed({ LITTLE_CODER_LOCAL_CONTEXT_ESTIMATE: "always" }, "llamacpp")).toBe(true);
+    });
   });
 
-  it("#115: the TUI does not double-resume (its own callback already does)", async () => {
-    const handlers: Record<string, Function> = {};
-    const sendUserMessage = vi.fn();
-    const pi = { on: (e: string, h: Function) => { handlers[e] = h; }, sendUserMessage };
-    setupWatchdog(pi as any);
-
-    await handlers.session_compact({ reason: "threshold", willRetry: false }, { mode: "tui" });
-    expect(sendUserMessage).not.toHaveBeenCalled();
+  it("by default leaves a trusted provider's mid-run compaction to pi (no abort-and-resume)", async () => {
+    const env = process.env.LITTLE_CODER_COMPACT_AT_PERCENT;
+    delete process.env.LITTLE_CODER_COMPACT_AT_PERCENT;
+    try {
+      const handlers: Record<string, Function> = {};
+      const pi = { on: (e: string, h: Function) => { handlers[e] = h; }, sendUserMessage: vi.fn() };
+      setupWatchdog(pi as any);
+      const compact = vi.fn();
+      await handlers.turn_start({}, {
+        mode: "tui",
+        model: { provider: "llamacpp" },
+        getContextUsage: () => ({ tokens: 60000, contextWindow: 64000, percent: 94 }),
+        ui: { notify: vi.fn() },
+        compact,
+      });
+      expect(compact).not.toHaveBeenCalled();
+    } finally {
+      if (env !== undefined) process.env.LITTLE_CODER_COMPACT_AT_PERCENT = env;
+    }
   });
 
   describe("classifyCompactionError", () => {

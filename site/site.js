@@ -122,8 +122,8 @@
   // reservation below types the exact same final text the animation will.
   const INSTALL_CMDS = [
     'npm install -g little-coder',
-    'llama-server -hf unsloth/Qwen3.6-35B-A3B-GGUF',
-    'little-coder --model llamacpp/qwen3.6-35b-a3b',
+    'llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M',
+    'little-coder --model llamacpp/qwen4-35b-a3b',
   ];
   const SESSION_CMD = 'implement the fizzbuzz exercise';
 
@@ -219,7 +219,7 @@
     outs[1].classList.add('show');
     await wait(1100);
 
-    // line 3: little-coder --model llamacpp/qwen3.6-35b-a3b
+    // line 3: little-coder --model llamacpp/qwen4-35b-a3b
     lines[2].style.visibility = 'visible';
     carets[2].classList.remove('hide');
     await typeInto(lines[2].querySelector('.cmd'), INSTALL_CMDS[2], 50);

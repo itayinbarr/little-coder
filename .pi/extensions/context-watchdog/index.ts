@@ -6,6 +6,30 @@ import {
   reportsPostTruncationInput,
 } from "./local-estimate.ts";
 
+// ── pi 1.x compacts mid-run by itself (v1.21.0, issue #141) ─────────────────
+// Everything below the next heading was written for pi 0.83, which only
+// compacted at a user-turn boundary. Since pi 0.84.4 pi checks the threshold
+// before every assistant response and compacts in place, without aborting the
+// run, in every mode (earendil-works/pi#6879). That is the fix #59 and #115
+// needed, done where it belongs, so on pi 1.x this extension steps back:
+//
+//   * The mid-run trigger (ctx.compact(), which aborts and then resumes the
+//     run) no longer fires by default. pi's own threshold does the job. It is
+//     still armed in two cases: when LITTLE_CODER_COMPACT_AT_PERCENT is set
+//     explicitly (you asked for that threshold), and for providers known to
+//     report their prompt size AFTER truncating it (issue #128), where pi's
+//     usage-based estimate cannot see the overflow coming.
+//   * The headless `session_compact` resume is gone. pi continues a run after
+//     its own mid-run compaction, so queueing "continue the task" on top made
+//     the model resume twice, and after an end-of-run compaction it restarted
+//     a task that had already finished.
+//
+// What makes pi's threshold usable on a small window is the launcher, which
+// gives little-coder's local models compaction settings that fit one
+// (bin/compaction-settings.mjs). With pi's defaults a 32k window never
+// compacts at all: keeping the most recent 20k tokens leaves nothing to
+// summarize until the window is already full.
+//
 // Mid-run context watchdog (issue #59).
 //
 // pi only evaluates auto-compaction at a *user-turn boundary* — its
@@ -119,9 +143,10 @@ import {
 //   return this.agent.hasQueuedMessages();
 //
 // which the caller turns into `agent.continue()`. So headless does not need us
-// to compact. It needs a *queued continuation* at the moment pi compacts, which
-// is what the `session_compact` handler below provides. The mid-run path stays
-// TUI-only, which is where it works and where #59 needed it.
+// to compact. It needed a *queued continuation* at the moment pi compacts,
+// which a `session_compact` handler provided until v1.21.0 (pi 1.x continues
+// the run itself, see the header). The mid-run path stays TUI-only, which is
+// where it works and where #59 needed it.
 //
 // What headless gives up is our threshold: pi decides when to compact there,
 // and a run that blows the window without ever reaching a boundary still falls
@@ -165,6 +190,18 @@ export function thresholdPercent(env: NodeJS.ProcessEnv = process.env): number {
   if (!Number.isFinite(n)) return DEFAULT_PERCENT;
   if (n <= 0 || n >= 100) return 0;
   return n;
+}
+
+// Whether the mid-run trigger should fire at all on pi 1.x (see the header).
+// An explicit LITTLE_CODER_COMPACT_AT_PERCENT is a request for that threshold;
+// a provider that under-reports its prompt size (#128) needs our local
+// estimate because pi's own threshold reads the same under-reported usage.
+export function midRunTriggerArmed(
+  env: NodeJS.ProcessEnv = process.env,
+  provider?: string,
+): boolean {
+  const explicit = (env.LITTLE_CODER_COMPACT_AT_PERCENT ?? "").trim() !== "";
+  return explicit || reportsPostTruncationInput(provider, env);
 }
 
 // How pi's compaction rejection should be read. `already` means a compaction
@@ -331,10 +368,11 @@ export default function (pi: ExtensionAPI) {
     }
     if (paused) return;
 
+    if (!midRunTriggerArmed(process.env, ctx?.model?.provider)) return;
     if (!shouldCompactNow(usage, pct, compacting)) return;
     // Headless drives the whole run through one session.prompt() whose result is
     // the process output, and compact() aborts that run (#115). Those modes
-    // compact from agent_end instead, below.
+    // rely on pi's own mid-run threshold compaction.
     if (!canCompactMidRun(ctx.mode)) return;
     // Deliberately NOT awaited. compact() calls abort(), which waits for the
     // agent to go idle, and the agent is waiting on this very handler: awaiting
@@ -343,43 +381,9 @@ export default function (pi: ExtensionAPI) {
     void fire(ctx, usage!);
   });
 
-  // Headless compaction point (#115). The agent has yielded, so compact() has
-  // nothing to abort, and a message queued here is turned into an
-  // agent.continue() by pi's own _handlePostAgentRun -- the run resumes inside
-  // print-mode's await instead of the process exiting on an aborted message.
-  // Headless continuation (#115). We cannot compact from inside a headless run
-  // at all: pi keeps `_isAgentRunActive` true for the whole of `_runAgentPrompt`
-  // (it is cleared in `_emitAgentSettled`, in the finally), so `ctx.compact()`
-  // either aborts the run we are trying to save or, from `agent_end`, hangs
-  // forever in `abort() -> waitForIdle()` waiting on the run that is waiting on
-  // us. Both were measured, not reasoned about: the abort exits `Request
-  // aborted`, the agent_end variant hung a run past 400s.
-  //
-  // pi's OWN threshold compaction has neither problem, because it runs inside
-  // `_handlePostAgentRun` where a compaction is expected, and it finishes with:
-  //
-  //   // Auto-compaction can complete while follow-up/steering/custom messages are waiting.
-  //   // Continue once so queued messages are delivered.
-  //   return this.agent.hasQueuedMessages();
-  //
-  // which `while (await this._handlePostAgentRun()) await this.agent.continue()`
-  // turns into a continuation of the same run. So the only thing headless needs
-  // from this extension is a queued message at that moment. `session_compact` is
-  // emitted (and awaited) immediately before that return, which is exactly the
-  // right seam.
-  pi.on("session_compact", async (event, ctx) => {
-    // The TUI resumes from its own compaction callback; queueing here too would
-    // send the model two continuations for one compaction.
-    if (canCompactMidRun(ctx.mode)) return;
-    // Overflow recovery already returns true and retries the aborted turn by
-    // itself. A queued message on top of that re-runs work pi is re-running.
-    if ((event as { willRetry?: boolean }).willRetry) return;
-    queueResume();
-  });
-
-  // Ask pi to continue the task after a compaction. Queues rather than prompts
-  // whenever the agent is still streaming; see #114 for why the deliverAs is
-  // not optional.
+  // Ask pi to continue the task after one of OUR compactions (the manual path
+  // leaves the agent idle). Queues rather than prompts whenever the agent is
+  // still streaming; see #114 for why the deliverAs is not optional.
   function queueResume(): void {
     try {
       pi.sendUserMessage(RESUME_MESSAGE, { deliverAs: "followUp" });

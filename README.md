@@ -48,12 +48,12 @@ That's the whole install. No clone, no `npm install` in a workspace, no PATH fid
 ```bash
 cd ~/your-project
 little-coder                                    # launches the default model (see below)
-little-coder --model llamacpp/qwen3.6-35b-a3b   # or name one explicitly
+little-coder --model llamacpp/qwen4-35b-a3b     # or name one explicitly
 ```
 
-This is the canonical setup little-coder is tuned for: a local llama.cpp server hosting Qwen3.6-35B-A3B. See **[Local model setup (optional)](#local-model-setup-optional)** below for how to serve it.
+This is the canonical setup little-coder is tuned for: a local llama.cpp server hosting Qwen4-35B-A3B (Qwen3.6-35B-A3B before v1.21.0, still shipped). See **[Local model setup (optional)](#local-model-setup-optional)** below for how to serve it.
 
-Bare `little-coder` (no `--model`) launches the **default model** declared in `models.json` (`"default": "llamacpp/qwen3.6-35b-a3b"` out of the box), printing its friendly name at startup. This only kicks in on a first run — once you pick a model in-session, that choice sticks and the default never overrides it. Change the default with a `default` key in your [user override file](#configuring-models). See **[Configuring models](#configuring-models)**.
+Bare `little-coder` (no `--model`) launches the **default model** declared in `models.json` (`"default": "llamacpp/qwen4-35b-a3b"` out of the box), printing its friendly name at startup. This only kicks in on a first run: once you pick a model in-session, that choice sticks and the default never overrides it. Change the default with a `default` key in your [user override file](#configuring-models). See **[Configuring models](#configuring-models)**.
 
 Cloud models work the same way:
 
@@ -86,7 +86,7 @@ The agent uses the directory you launched it from as its working directory — `
 The footer at the bottom of the screen looks like this:
 
 ```
-↑26k ↓5.4k R447k CH99.8% 9.3%/262k (auto)          qwen3.6-35b-a3b • medium
+↑26k ↓5.4k R447k CH99.8% 9.3%/262k (auto)          qwen4-35b-a3b • high
 ```
 
 | Field | Meaning |
@@ -118,7 +118,7 @@ For cloud providers, set the standard env (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
 
 Skip this section if you're using a cloud model.
 
-**Option A — llama.cpp** (fastest for local; supports Qwen3.6-35B-A3B MoE):
+**Option A: llama.cpp** (fastest for local; supports the Qwen4-35B-A3B MoE):
 
 ```bash
 # One-time: build llama.cpp with CUDA (sm_XXX = your GPU arch; Blackwell = 120)
@@ -129,14 +129,15 @@ cmake --build build --config Release -j
 # Fetch the model GGUF and the matching vision projector.
 # The mmproj (~900 MB) is what lets the model see attached screenshots.
 pip install -U "huggingface_hub[cli]"
-hf download unsloth/Qwen3.6-35B-A3B-GGUF Qwen3.6-35B-A3B-UD-Q4_K_M.gguf --local-dir ~/models
-hf download unsloth/Qwen3.6-35B-A3B-GGUF mmproj-F16.gguf            --local-dir ~/models
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_M/*" --local-dir ~/models/qwen4
+hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf      --local-dir ~/models/qwen4
 
-# Serve it (MoE trick: experts in RAM, attention on GPU → 22 GB model on 8 GB VRAM)
-build/bin/llama-server -m ~/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
-   --mmproj ~/models/mmproj-F16.gguf \
+# Serve it (MoE trick: experts in RAM, attention on GPU, so a 35 GB model runs on 8 GB VRAM).
+# The quant is split in two files; point -m at the first and llama.cpp finds the second.
+build/bin/llama-server -m ~/models/qwen4/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+   --mmproj ~/models/qwen4/mmproj-F16.gguf \
    --host 127.0.0.1 --port 8888 --jinja \
-   -c 16384 -ngl 99 --n-cpu-moe 999 --flash-attn on
+   -c 32768 -ngl 99 --n-cpu-moe 999 --flash-attn on
 ```
 
 If you only need text and want to skip the projector download, drop the second `hf download` line and the `--mmproj` flag — little-coder still works text-only, but the TUI's image attachment will be rejected by the server with a 4xx.
@@ -148,12 +149,12 @@ If you only need text and want to skip the projector download, drop the second `
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
 ollama pull qwen3.5        # 9.7B — the paper's model
-# or: ollama pull qwen3.6:35b-a3b
+# or: ollama pull qwen4:35b-a3b
 ```
 
 **Option C — LM Studio** (GUI; OpenAI-compatible server on port 1234):
 
-1. Install [LM Studio](https://lmstudio.ai/) and download a model (e.g. Qwen3.6 35B A3B GGUF).
+1. Install [LM Studio](https://lmstudio.ai/) and download a model (e.g. Qwen4 35B A3B GGUF).
 2. Open the **Developer** / **Local Server** tab, load the model, and click **Start Server** (default `http://127.0.0.1:1234`).
 3. Run little-coder:
    ```bash
@@ -182,7 +183,7 @@ export LLAMACPP_BASE_URL=http://<server-lan-ip>:8888/v1
 # Sanity check reachability before launching the agent
 curl -s http://<server-lan-ip>:8888/v1/models | head
 
-little-coder --model llamacpp/qwen3.6-35b-a3b
+little-coder --model llamacpp/qwen4-35b-a3b
 ```
 
 The streaming chat-completions adapter works over a local network the same way it does over loopback — no client code change, no proxy needed. The per-model profile in `.pi/settings.json` (context/thinking-budget/temperature) still applies because it's keyed by `<provider>/<model-id>`, which the client picks regardless of where the server lives.
@@ -203,11 +204,13 @@ User override resolution (first match wins):
 
 Merge semantics: each top-level provider key in your override file **fully replaces** the same key in the shipped `models.json`. Providers only in your file are added; providers only in the shipped file are kept. (We don't deep-merge per-model fields — you redeclare the whole provider entry, which avoids "your override silently inherited new fields from a future package release" surprises.)
 
-**Default model.** A top-level `"default": "provider/id"` key names the model bare `little-coder` launches when you don't pass `--model` and pi has no saved selection yet (shipped default: `llamacpp/qwen3.6-35b-a3b`). Your override file's `default` wins over the shipped one, so `{"default": "llamacpp/qwen3.6-27b"}` in `~/.config/little-coder/models.json` makes the dense 27B your first-run default. It's first-run-only: once you switch models in-session, pi remembers that and the default stops applying.
+**Default model.** A top-level `"default": "provider/id"` key names the model bare `little-coder` launches when you don't pass `--model` and pi has no saved selection yet (shipped default: `llamacpp/qwen4-35b-a3b`, `llamacpp/qwen3.6-35b-a3b` before v1.21.0). Your override file's `default` wins over the shipped one, so `{"default": "llamacpp/qwen3.6-35b-a3b"}` in `~/.config/little-coder/models.json` keeps the previous default, and `{"default": "llamacpp/qwen3.8-27b"}` makes the dense 27B your first-run default. It's first-run-only: once you switch models in-session, pi remembers that and the default stops applying.
 
 **Per-phase models.** `/plan-model` and `/action-model` let planning and implementation run on different models — see [Per-phase model selection](#per-phase-model-selection) below.
 
 **Third-party configurations.** [Tsubasa](https://github.com/PalmAndWand/tsubasa-integrations/blob/main/guides/little-coder.md) maintains an external provider configuration and setup guide. It uses the user override file; endpoint, model limits and credentials remain the provider's responsibility.
+
+**Qwen4-35B-A3B (MoE + MTP), the default since v1.21.0.** Measured on an RTX 5070 Laptop (8GB) with `UD-Q4_K_M`, served with `-c 131072 -ngl 99 --n-cpu-moe 999 --flash-attn on --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-cpu-moe`: about **53 tok/s** generation (52.5 and 53.4 over two 700-token runs) with MTP draft acceptance around 0.91, against ~44 tok/s for Qwen3.6-35B-A3B on the same box, and the 128k context fits next to it. Its chat template accepts `reasoning_effort` `off`, `low`, `high` and `xhigh` only (llama.cpp answers pi's default `medium` with a 400), so the shipped entry maps the levels: `medium` clamps to `high`, which is Qwen4's own default, and shift+tab cycles `off`/`low`/`high`/`xhigh`. If you add Qwen4 under your own id in the override file, copy that `thinkingLevelMap` too.
 
 **Qwen3.8-27B (dense + MTP).** Added to the shipped registry in v1.17.0. It's the *quality* option on a small card, not the fast one — measured on an RTX 5070 Laptop (8GB) with `UD-Q4_K_XL`:
 
@@ -466,6 +469,8 @@ This is where the scaffolding work now compounds: knowledge injection/selection,
 
 **Context overflows on a long task before compaction kicks in** — fixed in v1.9.12. pi only re-checks compaction when the model goes *idle* at the end of a turn sequence, so a single long autonomous run (dozens of tool calls) could grow context all the way to an overflow error before that check ever ran (issue [#59](https://github.com/itayinbarr/little-coder/issues/59)). little-coder now watches context usage at every turn boundary and triggers pi's compaction mid-run once usage crosses **80 %** of the window. Tune the trigger with `LITTLE_CODER_COMPACT_AT_PERCENT=<n>` (e.g. `70` to compact earlier; values `≤0` or `≥100`, or `LITTLE_CODER_NO_COMPACT_WATCHDOG=1`, disable it and fall back to pi's end-of-run behavior). This is independent of pi's own `reserveTokens` / `keepRecentTokens`, which still govern how much is summarized vs. kept. As of v1.11.0 the watchdog also **guards against a compaction loop** (issue [#68](https://github.com/itayinbarr/little-coder/issues/68)): if a mid-run compaction frees too little (usage stays near the threshold, e.g. a context window too small for the task), it **pauses automatic compaction with a notice** instead of firing a doomed second compaction that pi would reject with `Nothing to compact` — which previously left the session unrecoverable. It re-arms once usage drops back below the threshold (a `/clear`, `/compact`, or a smaller turn). If you hit the pause a lot, the real fix is a larger-context model or `-c` window.
 
+**How compaction works since v1.21.0 (pi 1.x).** pi now checks its threshold before every assistant response and compacts in place, in the TUI and in `-p` alike, without aborting the run, so the watchdog above no longer fires by default. pi compacts when fewer than `reserveTokens` are free and keeps the newest `keepRecentTokens` unsummarized. Its defaults (16384 and 20000) never compact a 32k window in time, so the launcher writes `compaction.modelOverrides` of 8192 and 6144 for little-coder's own models into `~/.pi/agent/settings.json`: a 32k window compacts at about 75% and drops to about a third. Entries you write there win, and if you set `compaction.reserveTokens` or `compaction.keepRecentTokens` globally the launcher leaves compaction alone. Setting `LITTLE_CODER_COMPACT_AT_PERCENT` explicitly re-arms the watchdog's own mid-run trigger (TUI only), and it stays armed for Ollama, which reports its prompt size after truncating it ([#128](https://github.com/itayinbarr/little-coder/issues/128)).
+
 **No API key env var warning** — pi expects *some* key even for local providers. Export `LLAMACPP_API_KEY=noop` (or `OLLAMA_API_KEY=noop`) before launching.
 
 **Update prompt hangs on launch / want it in the UI instead** — when a new version is published the launcher asks `Update now? [Y/n]` before starting. As of v1.9.12 it **auto-continues without updating after 10 s** so an unattended terminal is never blocked; tune with `LITTLE_CODER_UPDATE_PROMPT_TIMEOUT=<seconds>` (`0`/`off` waits forever). If you dismiss or time out of the prompt, little-coder still shows a one-line "update available" notice inside the TUI, and you can run **`/update`** any time to install the latest and end the session for a clean restart (issue [#64](https://github.com/itayinbarr/little-coder/issues/64)). As of v1.11.0, answering `Y` at the launcher prompt **auto-relaunches into the new version** with your original arguments (issue [#66](https://github.com/itayinbarr/little-coder/issues/66)) — no manual re-run — printing `Relaunching little-coder…` (with a manual-relaunch fallback if the re-exec can't start). The in-app `/update` still ends the session for a manual restart, since it runs inside the pi child process where an in-place re-exec isn't safe.
@@ -497,7 +502,7 @@ git clone https://github.com/itayinbarr/little-coder.git
 cd little-coder
 npm install
 npm link            # makes the local checkout available as `little-coder`
-little-coder --model llamacpp/qwen3.6-35b-a3b
+little-coder --model llamacpp/qwen4-35b-a3b
 ```
 
 To unlink: `npm unlink -g little-coder`.

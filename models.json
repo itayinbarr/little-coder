@@ -1,11 +1,21 @@
 {
-  "default": "llamacpp/qwen3.6-35b-a3b",
+  "default": "llamacpp/qwen4-35b-a3b",
   "providers": {
     "llamacpp": {
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:8888/v1",
       "apiKey": "LLAMACPP_API_KEY",
       "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4-35B-A3B (MoE + MTP, local llama.cpp)",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "off", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 32768,
+          "maxTokens": 4096,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        },
         {
           "id": "qwen3.8-27b",
           "name": "Qwen3.8-27B (dense + MTP, local llama.cpp)",

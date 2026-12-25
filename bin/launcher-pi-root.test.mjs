@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PATCHES } from "../scripts/patch-pi.mjs";
+import { PATCHES, patchTarget } from "../scripts/patch-pi.mjs";
 
 // Regression tests for the `piPkgRoot` scope bug.
 //
@@ -50,14 +50,21 @@ describe("launcher resolves pi's package root for every consumer", () => {
       // into our TUI on the next launch.
       expect(settings.quietStartup).toBe(true);
       expect(settings.lastChangelogVersion).toBe(piVersion);
+      // Small-window compaction for the shipped default (bin/compaction-settings.mjs).
+      const shipped = JSON.parse(readFileSync(join(pkgRoot, "models.json"), "utf-8"));
+      expect(settings.compaction?.modelOverrides?.[shipped.default]).toEqual({
+        reserveTokens: 8192,
+        keepRecentTokens: 6144,
+      });
     } finally {
       rmSync(agentDir, { recursive: true, force: true });
     }
   });
 
-  it("applies the pi runtime patches on launch", () => {
-    const patch = PATCHES[0];
-    const file = join(piPkgRoot, patch.rel);
+  it("applies the pi runtime patches on launch, to the bundle the CLI runs", () => {
+    const patch = PATCHES.find((p) => p.chunk);
+    const file = patchTarget(piPkgRoot, patch);
+    expect(file, "no bundle chunk carries this patch's target").toBeTruthy();
     const original = readFileSync(file, "utf-8");
 
     // Only meaningful while pi still ships the shape this patch targets. If pi

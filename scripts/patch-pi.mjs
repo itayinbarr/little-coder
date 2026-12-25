@@ -18,6 +18,17 @@
 // Contract: NEVER throw. A failed patch must not break a launch — the only
 // consequence is the un-patched UI.
 //
+// Where the patches land. Since pi 0.84.3 the `pi` CLI runs from an esbuild
+// bundle (dist/bundle/cli.js -> dist/bundle/chunks/chunk-<hash>.js), not from
+// the unbundled dist/ tree. Patching only dist/ (what little-coder did up to
+// v1.20.0, on pi 0.83) would change nothing the CLI executes. Each patch
+// therefore has two targets: the bundle chunk the CLI loads, located by
+// content because chunk names are content hashes, and the unbundled dist/ file
+// that SDK consumers (and pi-little-coder inside a user's own pi) import.
+//
+// Bundle code is whitespace-minified, so injected code there must never use a
+// `//` comment: the rest of that (very long) line would be commented out.
+//
 // Current patches:
 //   1. Suppress pi's bare "Operation aborted" assistant-message marker. Harness
 //      interventions surface their own single "harness intervention: …" line,
@@ -26,48 +37,57 @@
 //   2. Repair raw control characters inside a JSON-string `edits` argument to
 //      the edit tool, so a multi-line replacement from a small local model is
 //      recoverable instead of deadlocking the run (issue #127).
-//   3. Freeze the working spinner while an extension dialog (permission-gate
-//      confirm, etc.) is open. A tall dialog pushes the spinner above the
-//      terminal viewport; every 80ms animation tick then changed a line above
-//      the viewport, which pi-tui cannot diff in place and answers with a
-//      full-screen clear+redraw — the dialog "flashed" ~12x/second and was
-//      unreadable. Verified with a since-removed man-in-the-loop repro: 104
-//      full-screen clears at 82ms intervals while a tall dialog was open;
-//      zero with the spinner frozen. The freeze/resume semantics are covered
-//      by behavioral tests in scripts/patch-pi.test.mjs.
+//
+// Retired with the pi 1.11 bump: the spinner-freeze patch from PR #147. pi now
+// draws the working spinner inside the editor border, and the prompt-history
+// editor opts into that (`embedWorkingStatus`), so the spinner leaves the
+// screen with the editor while a dialog is open and there is nothing to freeze.
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const PI_PKG = "@earendil-works/pi-coding-agent";
 
-const ABORT_MARKER_PATCH = {
-  rel: "dist/modes/interactive/components/assistant-message.js",
-  // Skip if our edit is already present (idempotency).
-  applied: 'little-coder patch: suppress the bare "Operation aborted" marker',
-  // Exact original block shipped by pi 0.83.x. If it doesn't match (pi changed),
-  // we skip silently rather than guess.
-  find:
-    '                const abortMessage = message.errorMessage && message.errorMessage !== "Request was aborted"\n' +
-    "                    ? message.errorMessage\n" +
-    '                    : "Operation aborted";\n' +
-    "                this.contentContainer.addChild(new Spacer(1));\n" +
-    "                this.contentContainer.addChild(new Text(theme.fg(\"error\", abortMessage), this.outputPad, 0));",
-  replace:
-    '                // little-coder patch: suppress the bare "Operation aborted" marker.\n' +
-    "                // Harness interventions surface their own single\n" +
-    '                // "harness intervention: …" line, and a user ESC is self-evident.\n' +
-    "                // A genuine custom errorMessage is still shown.\n" +
-    '                const abortMessage = message.errorMessage && message.errorMessage !== "Request was aborted"\n' +
-    "                    ? message.errorMessage\n" +
-    "                    : null;\n" +
-    "                if (abortMessage) {\n" +
-    "                    this.contentContainer.addChild(new Spacer(1));\n" +
-    "                    this.contentContainer.addChild(new Text(theme.fg(\"error\", abortMessage), this.outputPad, 0));\n" +
-    "                }",
-};
+const ABORT_APPLIED = 'little-coder patch: suppress the bare "Operation aborted" marker';
+
+const ABORT_MARKER_PATCHES = [
+  {
+    // The bundle the CLI runs.
+    chunk: true,
+    applied: ABORT_APPLIED,
+    find:
+      'let abortMessage=message.errorMessage&&message.errorMessage!=="Request was aborted"?message.errorMessage:"Operation aborted";' +
+      "this.contentContainer.addChild(new Spacer(1)),this.contentContainer.addChild(new Text(theme.fg(\"error\",abortMessage),this.outputPad,0))}",
+    replace:
+      `/* ${ABORT_APPLIED} */` +
+      'let abortMessage=message.errorMessage&&message.errorMessage!=="Request was aborted"?message.errorMessage:null;' +
+      "abortMessage&&(this.contentContainer.addChild(new Spacer(1)),this.contentContainer.addChild(new Text(theme.fg(\"error\",abortMessage),this.outputPad,0)))}",
+  },
+  {
+    rel: "dist/modes/interactive/components/assistant-message.js",
+    applied: ABORT_APPLIED,
+    find:
+      '                const abortMessage = message.errorMessage && message.errorMessage !== "Request was aborted"\n' +
+      "                    ? message.errorMessage\n" +
+      '                    : "Operation aborted";\n' +
+      "                this.contentContainer.addChild(new Spacer(1));\n" +
+      "                this.contentContainer.addChild(new Text(theme.fg(\"error\", abortMessage), this.outputPad, 0));",
+    replace:
+      `                // ${ABORT_APPLIED}.\n` +
+      "                // Harness interventions surface their own single\n" +
+      '                // "harness intervention: …" line, and a user ESC is self-evident.\n' +
+      "                // A genuine custom errorMessage is still shown.\n" +
+      '                const abortMessage = message.errorMessage && message.errorMessage !== "Request was aborted"\n' +
+      "                    ? message.errorMessage\n" +
+      "                    : null;\n" +
+      "                if (abortMessage) {\n" +
+      "                    this.contentContainer.addChild(new Spacer(1));\n" +
+      "                    this.contentContainer.addChild(new Text(theme.fg(\"error\", abortMessage), this.outputPad, 0));\n" +
+      "                }",
+  },
+];
 
 // ── patch 2: edit-tool `edits` JSON repair (issue #127) ─────────────────────
 //
@@ -144,151 +164,79 @@ export function repairJsonControlChars(text) {
 
 const EDIT_REPAIR_APPLIED = "little-coder patch: repair raw control chars in a JSON-string `edits`";
 
-/** The replacement `catch` body, with the repair function inlined. */
-function editRepairCatch(indent) {
-  const i = " ".repeat(indent);
+/** The repair, as one expression that leaves `args.edits` an array (or alone). */
+function editRepairBody() {
   return (
-    `catch {\n` +
-    `${i}    // ${EDIT_REPAIR_APPLIED} (issue #127).\n` +
-    `${i}    // Small local models emit literal newlines inside oldText/newText;\n` +
-    `${i}    // JSON.parse rejects those as "Bad control character in string\n` +
-    `${i}    // literal", and the original empty catch left \`edits\` a string for\n` +
-    `${i}    // schema validation to refuse. With write refused for an existing\n` +
-    `${i}    // file, that left the model no way to deliver a patch at all.\n` +
-    `${i}    try {\n` +
-    `${i}        const repair = ${String(repairJsonControlChars).split("\n").join(`\n${i}        `)};\n` +
-    `${i}        const repaired = JSON.parse(repair(args.edits));\n` +
-    `${i}        if (Array.isArray(repaired))\n` +
-    `${i}            args.edits = repaired;\n` +
-    `${i}    }\n` +
-    `${i}    catch { }\n` +
-    `${i}}`
+    `try{let repair=${String(repairJsonControlChars)};` +
+    "let repaired=JSON.parse(repair(args.edits));" +
+    "Array.isArray(repaired)?args.edits=repaired:isSingleEditInput(repaired)&&(args.edits=[repaired])}catch{}"
   );
 }
 
-// pi ships two copies of the edit tool: the coding agent's own (used by the
-// TUI and by `-p`) and pi-agent-core's harness copy (the path brlucasdx
-// quoted). They differ only in formatting, so each gets its own exact `find`.
 const EDIT_REPAIR_PATCHES = [
+  {
+    // The bundle the CLI runs: pi's own try/catch around JSON.parse, minified.
+    chunk: true,
+    applied: EDIT_REPAIR_APPLIED,
+    find:
+      "try{let parsed=JSON.parse(args.edits);Array.isArray(parsed)?args.edits=parsed:" +
+      "isSingleEditInput(parsed)&&(args.edits=[parsed])}catch{}",
+    replace:
+      "try{let parsed=JSON.parse(args.edits);Array.isArray(parsed)?args.edits=parsed:" +
+      `isSingleEditInput(parsed)&&(args.edits=[parsed])}catch{/* ${EDIT_REPAIR_APPLIED} (issue #127) */` +
+      editRepairBody() +
+      "}",
+  },
   {
     rel: "dist/core/tools/edit.js",
     applied: EDIT_REPAIR_APPLIED,
     find:
-      "            if (Array.isArray(parsed))\n" +
-      "                args.edits = parsed;\n" +
+      "            else if (isSingleEditInput(parsed)) {\n" +
+      "                args.edits = [parsed];\n" +
+      "            }\n" +
       "        }\n" +
-      "        catch { }\n" +
-      "    }\n" +
-      "    const legacy = args;",
+      "        catch { }\n",
     replace:
-      "            if (Array.isArray(parsed))\n" +
-      "                args.edits = parsed;\n" +
+      "            else if (isSingleEditInput(parsed)) {\n" +
+      "                args.edits = [parsed];\n" +
+      "            }\n" +
       "        }\n" +
-      "        " + editRepairCatch(8) + "\n" +
-      "    }\n" +
-      "    const legacy = args;",
-  },
-  {
-    rel: "node_modules/@earendil-works/pi-agent-core/dist/harness/tools/edit.js",
-    applied: EDIT_REPAIR_APPLIED,
-    find:
-      "            if (Array.isArray(parsed))\n" +
-      "                args.edits = parsed;\n" +
-      "        }\n" +
-      "        catch { }\n" +
-      "    }\n" +
-      "    const legacy = args;",
-    replace:
-      "            if (Array.isArray(parsed))\n" +
-      "                args.edits = parsed;\n" +
-      "        }\n" +
-      "        " + editRepairCatch(8) + "\n" +
-      "    }\n" +
-      "    const legacy = args;",
+      `        catch {\n` +
+      `            // ${EDIT_REPAIR_APPLIED} (issue #127).\n` +
+      "            // Small local models emit literal newlines inside oldText/newText;\n" +
+      '            // JSON.parse rejects those as "Bad control character in string\n' +
+      "            // literal\", and the original empty catch left `edits` a string for\n" +
+      "            // schema validation to refuse.\n" +
+      `            ${editRepairBody()}\n` +
+      "        }\n",
   },
 ];
 
-// ── patch 3: freeze the spinner while an extension dialog is open ───────────
-//
-// pi-tui's diff renderer can only redraw changed lines inside the visible
-// viewport. When the rendered content is taller than the terminal, the
-// working spinner (statusContainer, above the editor) sits above the
-// viewport; its 80ms Loader tick is then an un-diffable change and doRender
-// falls back to a full-screen clear+replay (PI_DEBUG_REDRAW reason:
-// "firstChanged < viewportTop"). With a medium-or-larger command the confirm
-// dialog is tall enough to push the total past the screen height, so the
-// dialog flashes ~12x/second for as long as it is open.
-//
-// Fix: stop the Loader while the dialog is open (the frame stays on screen,
-// just static) and resume it when the dialog closes. Only the indicator that
-// was actually paused is resumed, and only if it is still the active one —
-// a status indicator replaced (and disposed) while the dialog was open owns
-// its own lifecycle.
+export const PATCHES = [...ABORT_MARKER_PATCHES, ...EDIT_REPAIR_PATCHES];
 
-const DIALOG_SPINNER_FREEZE_MARKER = "little-coder patch: freeze the working spinner";
-const DIALOG_SPINNER_RESUME_MARKER = "little-coder patch: resume the working spinner";
+const CHUNK_DIR = join("dist", "bundle", "chunks");
 
-const DIALOG_SPINNER_FREEZE_PATCH = {
-  rel: "dist/modes/interactive/interactive-mode.js",
-  applied: DIALOG_SPINNER_FREEZE_MARKER,
-  find:
-    "            this.editorContainer.clear();\n" +
-    "            this.editorContainer.addChild(this.extensionSelector);\n" +
-    "            this.ui.setFocus(this.extensionSelector);\n" +
-    "            this.ui.requestRender();\n" +
-    "        });\n" +
-    "    }",
-  replace:
-    "            this.editorContainer.clear();\n" +
-    "            this.editorContainer.addChild(this.extensionSelector);\n" +
-    "            this.ui.setFocus(this.extensionSelector);\n" +
-    "            this.ui.requestRender();\n" +
-    `            // ${DIALOG_SPINNER_FREEZE_MARKER} while this dialog is open.\n` +
-    "            // A tall dialog pushes the spinner above the viewport; its 80ms\n" +
-    "            // animation tick would otherwise force a full-screen clear+redraw\n" +
-    "            // on every tick (the confirm dialog \"flashing\").\n" +
-    '            if (this.activeStatusIndicator && typeof this.activeStatusIndicator.stop === "function") {\n' +
-    "                this.activeStatusIndicator.stop();\n" +
-    "                this._selectorPausedIndicator = this.activeStatusIndicator;\n" +
-    "            }\n" +
-    "        });\n" +
-    "    }",
-};
-
-const DIALOG_SPINNER_RESUME_PATCH = {
-  rel: "dist/modes/interactive/interactive-mode.js",
-  applied: DIALOG_SPINNER_RESUME_MARKER,
-  find:
-    "    hideExtensionSelector() {\n" +
-    "        this.extensionSelector?.dispose();\n" +
-    "        this.editorContainer.clear();\n" +
-    "        this.editorContainer.addChild(this.editor);\n" +
-    "        this.extensionSelector = undefined;\n" +
-    "        this.ui.setFocus(this.editor);\n" +
-    "        this.ui.requestRender();\n" +
-    "    }",
-  replace:
-    "    hideExtensionSelector() {\n" +
-    "        this.extensionSelector?.dispose();\n" +
-    "        this.editorContainer.clear();\n" +
-    "        this.editorContainer.addChild(this.editor);\n" +
-    "        this.extensionSelector = undefined;\n" +
-    "        this.ui.setFocus(this.editor);\n" +
-    "        this.ui.requestRender();\n" +
-    `        // ${DIALOG_SPINNER_RESUME_MARKER} after the dialog closed, but only\n` +
-    "        // the indicator we froze and only if it is still the active one.\n" +
-    "        if (\n" +
-    "            this._selectorPausedIndicator &&\n" +
-    "            this._selectorPausedIndicator === this.activeStatusIndicator &&\n" +
-    "            typeof this._selectorPausedIndicator.start === \"function\"\n" +
-    "        ) {\n" +
-    "            this._selectorPausedIndicator.start();\n" +
-    "        }\n" +
-    "        this._selectorPausedIndicator = undefined;\n" +
-    "    }",
-};
-
-export const PATCHES = [ABORT_MARKER_PATCH, ...EDIT_REPAIR_PATCHES, DIALOG_SPINNER_FREEZE_PATCH, DIALOG_SPINNER_RESUME_PATCH];
+/**
+ * The file a patch applies to, or null. A `rel` patch names its file; a
+ * `chunk` patch lives in whichever bundle chunk contains its find (or its
+ * marker, once applied). Chunk names are content hashes, so they cannot be
+ * pinned, and they change when the patch itself is written.
+ */
+export function patchTarget(piRoot, p) {
+  if (p.rel) {
+    const file = join(piRoot, p.rel);
+    return existsSync(file) ? file : null;
+  }
+  const dir = join(piRoot, CHUNK_DIR);
+  if (!existsSync(dir)) return null;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".js")) continue;
+    const file = join(dir, name);
+    const src = readFileSync(file, "utf8");
+    if (src.includes(p.applied) || src.includes(p.find)) return file;
+  }
+  return null;
+}
 
 export function resolvePiRoot(piRootOverride) {
   if (piRootOverride && existsSync(join(piRootOverride, "package.json"))) {
@@ -323,8 +271,8 @@ export function applyPiPatches(piRootOverride) {
   if (!piRoot) return;
   for (const p of PATCHES) {
     try {
-      const file = join(piRoot, p.rel);
-      if (!existsSync(file)) continue;
+      const file = patchTarget(piRoot, p);
+      if (!file) continue;
       const src = readFileSync(file, "utf8");
       if (src.includes(p.applied)) continue; // already patched
       if (!src.includes(p.find)) continue; // pi changed — skip silently

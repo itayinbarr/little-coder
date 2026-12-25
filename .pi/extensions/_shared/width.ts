@@ -7,11 +7,15 @@
 // session when the widget happens to produce a long line (e.g. a failed
 // sub-coder whose errorMessage runs ~200 chars).
 //
-// pi-tui itself exports visibleWidth + truncateToWidth, but pi 0.79 no longer
-// hoists pi-tui to the top-level node_modules, so extensions can't import it
-// directly. This module is the lightweight inline replacement: it strips
-// SGR / OSC escapes for the width count and walks the string char-by-char to
-// truncate while preserving any in-flight color codes.
+// Widths come from pi-tui's own `visibleWidth`, the measurement its overflow
+// check uses, so a line we cap can never be one pi-tui considers too wide. A
+// hand-written East Asian Wide table (PR #133) fixed the CJK crash but still
+// disagreed with pi-tui on ~11k code points (✅, ⭐, 🚀, Tangut, …). pi 0.79 to
+// 0.83 nested pi-tui under pi so extensions could not import it; pi 1.x hoists
+// it again, and pi's extension loader resolves it for us at runtime either way.
+// This module adds ANSI-preserving truncation on top.
+
+import { visibleWidth as piVisibleWidth } from "@earendil-works/pi-tui";
 
 const SGR_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
 const OSC_RE = /\x1b\][^\x07]*\x07/g;
@@ -20,48 +24,16 @@ export function stripAnsi(s: string): string {
   return s.replace(SGR_RE, "").replace(OSC_RE, "");
 }
 
-// Terminal column width of one code point: 0 for combining marks and
-// zero-width characters, 2 for East Asian Wide/Fullwidth characters and
-// emoji, 1 otherwise. Mirrors wcwidth closely enough for pi-tui's
-// line-width check; CJK text counted as 1 column per char overflowed the
-// terminal and crashed pi.
+// Terminal column width of one code point (or grapheme), as pi-tui counts it:
+// 0 for combining marks and zero-width characters, 2 for East Asian Wide /
+// Fullwidth characters and emoji, 1 otherwise.
 export function charWidth(ch: string): number {
-  const cp = ch.codePointAt(0) ?? 0;
-  if (cp === 0 || cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
-  if (
-    (cp >= 0x0300 && cp <= 0x036f) || // combining diacritics
-    (cp >= 0x200b && cp <= 0x200f) || // zero-width space/joiners, marks
-    (cp >= 0xfe00 && cp <= 0xfe0f) || // variation selectors
-    (cp >= 0xe0100 && cp <= 0xe01ef)
-  ) {
-    return 0;
-  }
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
-    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals, punctuation
-    (cp >= 0x3041 && cp <= 0x33ff) || // kana, CJK symbols
-    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
-    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified
-    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
-    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul syllables
-    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compatibility
-    (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK compatibility forms
-    (cp >= 0xff00 && cp <= 0xff60) || // fullwidth forms
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1f64f) || // emoji
-    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd) // CJK Ext B+
-  ) {
-    return 2;
-  }
-  return 1;
+  return piVisibleWidth(ch);
 }
 
 // Display width of an ANSI-stripped string, in terminal columns.
 export function visibleWidth(s: string): number {
-  let w = 0;
-  for (const ch of stripAnsi(s)) w += charWidth(ch);
-  return w;
+  return piVisibleWidth(stripAnsi(s));
 }
 
 // Truncate `line` so its visible width fits `maxWidth`. ANSI escapes are
