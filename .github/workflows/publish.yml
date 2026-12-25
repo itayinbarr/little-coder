@@ -10,7 +10,10 @@ on:
 jobs:
   publish:
     name: Publish on tag
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, where Playwright 1.60 cannot
+    # install chromium ("does not support chromium on ubuntu26.04-x64"), and
+    # the release ran its browser tests on it.
+    runs-on: ubuntu-24.04
     permissions:
       contents: write   # required to create the GitHub Release
       id-token: write   # required for npm provenance via GitHub OIDC
