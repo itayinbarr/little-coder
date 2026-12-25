@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { existsSync } from "node:fs";
 import { pruneMessages, buildPlaceholder } from "./index.ts";
 
 // Live integration test: runs Playwright against a real URL, extracts
@@ -9,8 +10,19 @@ import { pruneMessages, buildPlaceholder } from "./index.ts";
 // This verifies the whole Browser + Evidence + retention pipeline on
 // real-world content without needing a live LLM in the loop.
 //
-// Skipped automatically if Playwright isn't installed (e.g. on CI
-// images that don't have chromium).
+// Skipped automatically if Playwright or its chromium isn't installed (e.g.
+// the PR CI job, which installs with --ignore-scripts and no browser).
+// publish.yml installs chromium and runs it before every release.
+
+async function chromiumInstalled(): Promise<boolean> {
+  try {
+    const { chromium } = await import("playwright");
+    return existsSync(chromium.executablePath());
+  } catch {
+    return false;
+  }
+}
+const hasChromium = await chromiumInstalled();
 
 const CHUNK_SIZE = 2048;
 
@@ -54,7 +66,7 @@ function chunk(text: string, cursor = 0): { chunk: string; next: number | null; 
   return { chunk: text.slice(cursor, end), next: hasMore ? end : null, total: text.length, hasMore };
 }
 
-describe("live integration — Wikipedia extraction + retention", () => {
+describe.skipIf(!hasChromium)("live integration — Wikipedia extraction + retention", () => {
   it("extracts Wikipedia Test page and produces reasonable chunks", async () => {
     const url = "https://en.wikipedia.org/wiki/Terminal_Bench";
     const full = await extractPageText(url);
