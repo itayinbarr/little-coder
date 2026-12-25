@@ -2,6 +2,16 @@
 
 All notable changes to little-coder are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and little-coder's public interface (CLI, providers, tools, skills) follows semver starting at `v0.0.1` post-rename.
 
+## [Unreleased]
+
+### Fixed
+- **The GAIA scorer now gives the official leaderboard's verdicts** ([#149](https://github.com/itayinbarr/little-coder/pull/149) by [@vidit19sharma](https://github.com/vidit19sharma)). `benchmarks/gaia_scorer.py` claimed to port GAIA's `question_scorer` but differed from it in both directions: it sorted list answers, stripped articles and accents, allowed a 1e-6 tolerance, and did not drop `$` and `%` before comparing numbers, so `b, a` matched `a, b` while `45%` missed `45`. It now follows the official order (number when the gold parses as a float, then list compared in order with equal length, then text with all whitespace and punctuation removed), and only differs by scoring a `None` or empty answer as wrong instead of crashing. The local verdict now matches what the leaderboard computes for the same `submission.jsonl`. The README's 40.00 % GAIA validation score predates this, and its predictions were not kept, so it cannot be rescored.
+
+### Changed
+- **docs: the chopper is listed under community extensions** ([#145](https://github.com/itayinbarr/little-coder/discussions/145) by [@wiiiktor](https://github.com/wiiiktor)), an external extension that cuts long tool results down to the sentences the current request needs and keeps the full text one call away.
+
+---
+
 ## [v1.21.0] - 2026-12-25
 
 ### Fixed
