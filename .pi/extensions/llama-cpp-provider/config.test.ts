@@ -5,9 +5,16 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   applyEnvOverrides,
+  DEFAULT_LITELLM_BASE_URL,
+  discoverLiteLLMModels,
+  fetchLiteLLMModelInfo,
   fillModelDefaults,
+  liteLLMModelInfoUrlFor,
   loadProviders,
   mergeProviders,
+  normalizeOpenAIBaseUrl,
+  providerApiKeyForPi,
+  resolveLiteLLMBaseUrl,
   resolveOverridePath,
   propsUrlFor,
   defaultModelIdFor,
@@ -676,6 +683,239 @@ describe("router-mode context windows (issue #121)", () => {
         }) as any,
       });
       expect(json).toBeUndefined();
+    });
+  });
+});
+
+// ── issue #132: native LiteLLM proxy provider support ─────────────────────────
+describe("LiteLLM provider support (issue #132)", () => {
+  describe("normalizeOpenAIBaseUrl", () => {
+    it("appends /v1 when omitted and strips trailing slashes", () => {
+      expect(normalizeOpenAIBaseUrl("http://127.0.0.1:4000")).toBe("http://127.0.0.1:4000/v1");
+      expect(normalizeOpenAIBaseUrl("http://127.0.0.1:4000/")).toBe("http://127.0.0.1:4000/v1");
+      expect(normalizeOpenAIBaseUrl("http://127.0.0.1:4000/v1")).toBe("http://127.0.0.1:4000/v1");
+      expect(normalizeOpenAIBaseUrl("http://127.0.0.1:4000/v1/")).toBe("http://127.0.0.1:4000/v1");
+    });
+
+    it("preserves subpath prefixes", () => {
+      expect(normalizeOpenAIBaseUrl("https://gateway.corp.internal/litellm")).toBe(
+        "https://gateway.corp.internal/litellm/v1",
+      );
+      expect(normalizeOpenAIBaseUrl("https://gateway.corp.internal/litellm/v1/")).toBe(
+        "https://gateway.corp.internal/litellm/v1",
+      );
+    });
+  });
+
+  describe("resolveLiteLLMBaseUrl", () => {
+    it("reads LITELLM_BASE_URL and falls back to LITELLM_API_BASE", () => {
+      expect(resolveLiteLLMBaseUrl({ LITELLM_BASE_URL: "https://litellm.corp.internal" })).toBe(
+        "https://litellm.corp.internal/v1",
+      );
+      expect(resolveLiteLLMBaseUrl({ LITELLM_API_BASE: "http://10.0.0.5:4000/v1" })).toBe(
+        "http://10.0.0.5:4000/v1",
+      );
+      expect(
+        resolveLiteLLMBaseUrl({
+          LITELLM_BASE_URL: "https://primary.internal",
+          LITELLM_API_BASE: "https://fallback.internal",
+        }),
+      ).toBe("https://primary.internal/v1");
+      expect(resolveLiteLLMBaseUrl({})).toBeUndefined();
+      expect(resolveLiteLLMBaseUrl({ LITELLM_BASE_URL: "   " })).toBeUndefined();
+    });
+  });
+
+  describe("applyEnvOverrides with LiteLLM", () => {
+    const base = { llamacpp: sampleProvider("http://127.0.0.1:8888/v1", "m1") };
+
+    it("does not activate litellm when no LITELLM_* env vars are set", () => {
+      const out = applyEnvOverrides(base, {});
+      expect(out.litellm).toBeUndefined();
+    });
+
+    it("activates litellm when LITELLM_BASE_URL is set without an API key", () => {
+      const out = applyEnvOverrides(base, { LITELLM_BASE_URL: "http://10.0.0.8:4000" });
+      expect(out.litellm).toEqual({
+        api: "openai-completions",
+        baseUrl: "http://10.0.0.8:4000/v1",
+        apiKey: "noop",
+        models: [],
+      });
+    });
+
+    it("activates litellm when LITELLM_API_BASE is set", () => {
+      const out = applyEnvOverrides(base, { LITELLM_API_BASE: "http://10.0.0.8:4000/v1/" });
+      expect(out.litellm?.baseUrl).toBe("http://10.0.0.8:4000/v1");
+      expect(out.litellm?.apiKey).toBe("noop");
+    });
+
+    it("activates litellm on default port 4000 when only LITELLM_API_KEY is set", () => {
+      const out = applyEnvOverrides(base, { LITELLM_API_KEY: "sk-team-123" });
+      expect(out.litellm).toEqual({
+        api: "openai-completions",
+        baseUrl: DEFAULT_LITELLM_BASE_URL,
+        apiKey: "$LITELLM_API_KEY",
+        models: [],
+      });
+    });
+
+    it("overrides and normalizes a user-declared litellm entry while keeping its models", () => {
+      const withUser = {
+        ...base,
+        litellm: sampleProvider("http://127.0.0.1:4000", "team-qwen"),
+      };
+      expect(applyEnvOverrides(withUser, {}).litellm.baseUrl).toBe("http://127.0.0.1:4000/v1");
+      const overridden = applyEnvOverrides(withUser, { LITELLM_BASE_URL: "https://proxy.corp" });
+      expect(overridden.litellm.baseUrl).toBe("https://proxy.corp/v1");
+      expect(overridden.litellm.models[0].id).toBe("team-qwen");
+    });
+  });
+
+  describe("resolveApiKey and providerApiKeyForPi", () => {
+    it("resolves $VAR and ${VAR} references in resolveApiKey", () => {
+      expect(resolveApiKey("$LITELLM_API_KEY", { LITELLM_API_KEY: "sk-live" })).toBe("sk-live");
+      expect(resolveApiKey("${LITELLM_API_KEY}", { LITELLM_API_KEY: "sk-live" })).toBe("sk-live");
+      expect(resolveApiKey("$LITELLM_API_KEY", {})).toBeUndefined();
+    });
+
+    it("translates bare env-var names to $VAR for pi when the env var is set", () => {
+      expect(providerApiKeyForPi("LITELLM_API_KEY", { LITELLM_API_KEY: "sk-live" })).toBe("$LITELLM_API_KEY");
+      expect(providerApiKeyForPi("LLAMACPP_API_KEY", { LLAMACPP_API_KEY: "secret" })).toBe("$LLAMACPP_API_KEY");
+    });
+
+    it("passes $VAR, !cmd, literal keys, and unset placeholders through unchanged", () => {
+      expect(providerApiKeyForPi("$LITELLM_API_KEY", { LITELLM_API_KEY: "sk-live" })).toBe("$LITELLM_API_KEY");
+      expect(providerApiKeyForPi("!op read litellm", {})).toBe("!op read litellm");
+      expect(providerApiKeyForPi("sk-raw-123", {})).toBe("sk-raw-123");
+      expect(providerApiKeyForPi("noop", {})).toBe("noop");
+      expect(providerApiKeyForPi("LLAMACPP_API_KEY", {})).toBe("LLAMACPP_API_KEY");
+    });
+  });
+
+  describe("liteLLMModelInfoUrlFor and fetchLiteLLMModelInfo", () => {
+    it("derives <root>/model/info from /v1 or root base URLs", () => {
+      expect(liteLLMModelInfoUrlFor("http://127.0.0.1:4000/v1")).toBe("http://127.0.0.1:4000/model/info");
+      expect(liteLLMModelInfoUrlFor("https://corp.internal/litellm/v1/")).toBe(
+        "https://corp.internal/litellm/model/info",
+      );
+      expect(liteLLMModelInfoUrlFor("http://127.0.0.1:4000")).toBe("http://127.0.0.1:4000/model/info");
+    });
+
+    it("sends Authorization header when apiKey is set and omits it otherwise", async () => {
+      const seen: { url: string; auth?: string }[] = [];
+      const fetchImpl = (async (u: string, init?: RequestInit) => {
+        seen.push({ url: u, auth: (init?.headers as Record<string, string>)?.Authorization });
+        return { ok: true, json: async () => ({ data: [] }) };
+      }) as unknown as typeof fetch;
+
+      await fetchLiteLLMModelInfo("http://proxy:4000/v1", { fetchImpl, apiKey: "sk-key" });
+      await fetchLiteLLMModelInfo("http://proxy:4000/v1", { fetchImpl });
+      expect(seen).toEqual([
+        { url: "http://proxy:4000/model/info", auth: "Bearer sk-key" },
+        { url: "http://proxy:4000/model/info", auth: undefined },
+      ]);
+    });
+
+    it("returns undefined on non-OK (e.g. 403 restricted virtual key) or network error", async () => {
+      const forbidden = (async () => ({ ok: false, status: 403 })) as unknown as typeof fetch;
+      expect(await fetchLiteLLMModelInfo("http://proxy:4000/v1", { fetchImpl: forbidden })).toBeUndefined();
+      const down = (async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch;
+      expect(await fetchLiteLLMModelInfo("http://proxy:4000/v1", { fetchImpl: down })).toBeUndefined();
+    });
+  });
+
+  describe("discoverLiteLLMModels", () => {
+    const INFO = {
+      data: [
+        {
+          model_name: "qwen3-coder",
+          model_info: {
+            mode: "chat",
+            max_input_tokens: 131072,
+            max_output_tokens: 16384,
+            supports_vision: true,
+            supports_reasoning: true,
+            input_cost_per_token: 0.000003,
+            output_cost_per_token: 0.000015,
+            cache_read_input_token_cost: 0.0000003,
+            cache_creation_input_token_cost: 0.00000375,
+          },
+        },
+        // Duplicate replica entry for the same load-balanced model_name:
+        {
+          model_name: "qwen3-coder",
+          model_info: { mode: "chat", max_input_tokens: 65536 },
+        },
+        {
+          model_name: "text-embedding-3-small",
+          model_info: { mode: "embedding", max_input_tokens: 8192 },
+        },
+        {
+          model_name: "admin-only-model",
+          model_info: { mode: "chat", max_input_tokens: 200000 },
+        },
+      ],
+    };
+
+    const LIST = {
+      data: [
+        { id: "qwen3-coder" },
+        { id: "text-embedding-3-small" },
+        { id: "wildcard-alias" },
+      ],
+    };
+
+    it("scopes to /v1/models, enriches from /model/info, and filters non-chat modes", () => {
+      const models = discoverLiteLLMModels([], INFO, LIST, 32768);
+      expect(models.map((m) => m.id)).toEqual(["qwen3-coder", "wildcard-alias"]);
+      expect(models[0]).toMatchObject({
+        id: "qwen3-coder",
+        name: "qwen3-coder",
+        contextWindow: 131072,
+        maxTokens: 16384,
+        reasoning: true,
+        input: ["text", "image"],
+        cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      });
+      // Model in /v1/models without /model/info entry gets clean defaults
+      expect(models[1]).toMatchObject({
+        id: "wildcard-alias",
+        contextWindow: 32768,
+        maxTokens: 4096,
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      });
+    });
+
+    it("falls back to /v1/models alone when /model/info is unavailable, even for a single model", () => {
+      const models = discoverLiteLLMModels([], undefined, { data: [{ id: "single-local-qwen" }] }, 32768);
+      expect(models).toHaveLength(1);
+      expect(models[0].id).toBe("single-local-qwen");
+      expect(models[0].contextWindow).toBe(32768);
+    });
+
+    it("falls back to /model/info alone when /v1/models is unavailable and deduplicates replicas", () => {
+      const models = discoverLiteLLMModels([], INFO, undefined, 32768);
+      expect(models.map((m) => m.id)).toEqual(["qwen3-coder", "admin-only-model"]);
+      expect(models[0].contextWindow).toBe(131072);
+    });
+
+    it("preserves user-declared models without shadowing them", () => {
+      const declared = [fillModelDefaults({ id: "qwen3-coder", contextWindow: 65536, reasoning: false }, "litellm", 0)];
+      const models = discoverLiteLLMModels(declared, INFO, LIST, 32768);
+      expect(models.map((m) => m.id)).toEqual(["qwen3-coder", "wildcard-alias"]);
+      expect(models[0].contextWindow).toBe(65536);
+      expect(models[0].reasoning).toBe(false);
+    });
+
+    it("returns declared models unchanged when both endpoints fail", () => {
+      const declared = [fillModelDefaults({ id: "pinned-model" }, "litellm", 0)];
+      expect(discoverLiteLLMModels(declared, undefined, undefined)).toEqual(declared);
+      expect(discoverLiteLLMModels([], undefined, undefined)).toEqual([]);
     });
   });
 });
