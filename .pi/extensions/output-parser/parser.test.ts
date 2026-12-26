@@ -318,3 +318,40 @@ describe("filterKnownTools (issue #96)", () => {
     expect(filterKnownTools(parseTextToolCalls(prose), TOOLS)).toEqual([]);
   });
 });
+
+describe("Qwen XML tool calls", () => {
+  const readCall =
+    "<tool_call>\n<function=read>\n<parameter=path>\nfoo.py\n</parameter>\n</function>\n</tool_call>";
+
+  it("extracts a call in the Qwen template format", () => {
+    expect(parseTextToolCalls(readCall)).toEqual([
+      { id: "call_text_0", name: "read", input: { path: "foo.py" }, format: "tag" },
+    ]);
+  });
+
+  it("extracts a call without the opening <tool_call> tag", () => {
+    const calls = parseTextToolCalls("Let me look.\n" + readCall.replace("<tool_call>\n", ""));
+    expect(calls.map((c) => [c.name, c.input])).toEqual([["read", { path: "foo.py" }]]);
+  });
+
+  it("keeps multi-line code as written and parses numbers and booleans", () => {
+    const code = "def f():\n    return {'a': [1, 2]}\n";
+    const calls = parseTextToolCalls(
+      `<tool_call>\n<function=edit>\n<parameter=new_string>\n${code}\n</parameter>\n` +
+        "<parameter=replace_all>\ntrue\n</parameter>\n<parameter=limit>\n20\n</parameter>\n</function>\n</tool_call>",
+    );
+    expect(calls[0].input).toEqual({ new_string: code, replace_all: true, limit: 20 });
+  });
+
+  it("does not read JSON inside a parameter as a second call", () => {
+    const calls = parseTextToolCalls(
+      '<tool_call><function=write><parameter=content>{"name": "app", "args": {}}</parameter></function></tool_call>',
+    );
+    expect(calls.map((c) => c.name)).toEqual(["write"]);
+  });
+
+  it("extracts several calls", () => {
+    const calls = parseTextToolCalls(readCall + "\n" + readCall.replace("read", "ls"));
+    expect(calls.map((c) => c.name)).toEqual(["read", "ls"]);
+  });
+});

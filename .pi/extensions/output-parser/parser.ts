@@ -173,6 +173,7 @@ export function parseTextToolCalls(text: string): ExtractedCall[] {
   // Pattern 2: <tool_call> ... </tool_call>
   const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
   while ((m = tagRe.exec(text))) {
+    if (m[1].startsWith("<function=")) continue; // Qwen XML, see pattern 2b
     const data = repairJson(m[1]);
     if (typeof data.name === "string" && data.name) {
       calls.push({
@@ -182,6 +183,11 @@ export function parseTextToolCalls(text: string): ExtractedCall[] {
         format: "tag",
       });
     }
+  }
+
+  // Pattern 2b: the XML calls of Qwen3-Coder and Qwen3.5+ chat templates.
+  for (const call of parseQwenXmlToolCalls(text)) {
+    calls.push({ id: `call_text_${calls.length}`, ...call, format: "tag" });
   }
 
   // Pattern 3: a bare JSON object carrying a "name".
@@ -221,6 +227,47 @@ export function parseTextToolCalls(text: string): ExtractedCall[] {
   }
 
   return calls;
+}
+
+/** Tool calls in the XML format of the Qwen3-Coder and Qwen3.5+ templates:
+ *
+ *    <tool_call>
+ *    <function=read>
+ *    <parameter=path>
+ *    foo.py
+ *    </parameter>
+ *    </function>
+ *    </tool_call>
+ *
+ *  The `<tool_call>` tags may be missing, so only `<function=…>…</function>` is
+ *  required. Values are plain text: the template's one newline on each side is
+ *  removed, and a value that is a JSON object, array, number or boolean is
+ *  parsed. */
+export function parseQwenXmlToolCalls(
+  text: string,
+): Array<{ name: string; input: Record<string, unknown> }> {
+  const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
+  const callRe = /<function=([\w.-]+)>([\s\S]*?)(?:<\/function>|(?=<function=)|<\/tool_call>)/g;
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(text))) {
+    const input: Record<string, unknown> = {};
+    const paramRe = /<parameter=([\w.-]+)>([\s\S]*?)(?:<\/parameter>|(?=<parameter=)|$)/g;
+    let p: RegExpExecArray | null;
+    while ((p = paramRe.exec(m[2]))) {
+      input[p[1]] = parseXmlValue(p[2].replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
+    }
+    calls.push({ name: m[1], input });
+  }
+  return calls;
+}
+
+function parseXmlValue(value: string): unknown {
+  if (!/^\s*(?:[[{]|-?\d+(?:\.\d+)?\s*$|(?:true|false)\s*$)/.test(value)) return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
 }
 
 // ── LFM2 / Liquid "Pythonic" tool-call format ───────────────────────────────
