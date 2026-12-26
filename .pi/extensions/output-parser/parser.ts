@@ -97,6 +97,24 @@ export function toolCallInput(data: Record<string, unknown>): Record<string, unk
     : {};
 }
 
+/** The closing braces and brackets `s` still needs, innermost first. Braces
+ *  inside strings do not count, so code in a string value cannot skew them. */
+function missingClosers(s: string): string {
+  const open: string[] = [];
+  let inString = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") open.push("}");
+    else if (c === "[") open.push("]");
+    else if (c === "}" || c === "]") open.pop();
+  }
+  return open.reverse().join("");
+}
+
 export function repairJson(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   if (!trimmed) return {};
@@ -118,10 +136,7 @@ export function repairJson(raw: string): Record<string, unknown> {
     fixed = fixed.replace(/(?<=[{,\s])(\w+)\s*:/g, '"$1":');
   }
   // 5. missing closing braces / brackets
-  const openB = (fixed.match(/\{/g) || []).length - (fixed.match(/\}/g) || []).length;
-  if (openB > 0) fixed += "}".repeat(openB);
-  const openS = (fixed.match(/\[/g) || []).length - (fixed.match(/\]/g) || []).length;
-  if (openS > 0) fixed += "]".repeat(openS);
+  fixed += missingClosers(fixed);
   try {
     return JSON.parse(fixed);
   } catch {}
