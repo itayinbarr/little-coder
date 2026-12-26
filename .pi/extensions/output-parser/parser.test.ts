@@ -55,6 +55,22 @@ describe("repairJson", () => {
   it("missing closing brace", () => {
     expect(repairJson('{"a":1')).toEqual({ a: 1 });
   });
+  it("closes nested arrays and objects in the right order", () => {
+    expect(repairJson('{"name":"edit","input":{"edits":[{"line":1}')).toEqual({
+      name: "edit",
+      input: { edits: [{ line: 1 }] },
+    });
+  });
+  it("ignores braces inside strings when closing", () => {
+    expect(repairJson('{"name":"write","input":{"content":"if (a) {"}')).toEqual({
+      name: "write",
+      input: { content: "if (a) {" },
+    });
+    expect(repairJson('{"name":"write","input":{"content":"}"}')).toEqual({
+      name: "write",
+      input: { content: "}" },
+    });
+  });
   it("literal newlines in strings", () => {
     const input = '{"text":"line1\nline2"}';
     expect(repairJson(input)).toEqual({ text: "line1\nline2" });
