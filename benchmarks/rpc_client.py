@@ -38,14 +38,21 @@ def _extension_paths() -> list[str]:
     is an exercise directory (not the repo), our extensions would be
     invisible. Passing each via `-e <absolute_path>` makes them portable
     across any cwd.
+
+    `LC_EXTRA_EXTENSIONS` adds external extensions after the bundled ones:
+    a list of paths to their `index.ts`, separated by `os.pathsep` (`:` on
+    Linux/macOS). This lets the benchmarks measure an extension that is not
+    part of the repo with the same harness.
     """
     ext_dir = REPO_ROOT / ".pi" / "extensions"
-    if not ext_dir.is_dir():
-        return []
     paths = []
-    for child in sorted(ext_dir.iterdir()):
-        if child.is_dir() and (child / "index.ts").exists():
-            paths.append(str(child / "index.ts"))
+    if ext_dir.is_dir():
+        for child in sorted(ext_dir.iterdir()):
+            if child.is_dir() and (child / "index.ts").exists():
+                paths.append(str(child / "index.ts"))
+    for extra in os.environ.get("LC_EXTRA_EXTENSIONS", "").split(os.pathsep):
+        if extra.strip():
+            paths.append(str(Path(extra.strip()).expanduser().resolve()))
     return paths
 
 

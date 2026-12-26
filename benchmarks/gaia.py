@@ -70,6 +70,9 @@ ALLOWED_TOOLS = [
     # Evidence surface
     "EvidenceAdd", "EvidenceGet", "EvidenceList",
 ]
+# Tools registered by an external extension loaded through LC_EXTRA_EXTENSIONS
+# (see rpc_client._extension_paths), comma-separated, e.g. LC_EXTRA_TOOLS=ChopperFull.
+ALLOWED_TOOLS += [t.strip() for t in os.environ.get("LC_EXTRA_TOOLS", "").split(",") if t.strip()]
 
 
 # ── Dataset loading ────────────────────────────────────────────────────────

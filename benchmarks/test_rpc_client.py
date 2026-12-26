@@ -39,6 +39,15 @@ def test_extension_enumeration_finds_scaffold():
         assert required in names, f"missing required extension: {required}"
 
 
+def test_extra_extensions_env_appends_paths(tmp_path, monkeypatch):
+    a, b = tmp_path / "a" / "index.ts", tmp_path / "b" / "index.ts"
+    monkeypatch.setenv("LC_EXTRA_EXTENSIONS", os.pathsep.join([str(a), "", str(b)]))
+    paths = _extension_paths()
+    assert paths[-2:] == [str(a.resolve()), str(b.resolve())]
+    monkeypatch.delenv("LC_EXTRA_EXTENSIONS")
+    assert str(a.resolve()) not in _extension_paths()
+
+
 def test_rpc_get_state_from_arbitrary_cwd(tmp_path):
     """PiRpc should work from any cwd, not just the repo root."""
     rpc = PiRpc(model="llamacpp/qwen3.6-35b-a3b", cwd=str(tmp_path))

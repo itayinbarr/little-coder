@@ -112,6 +112,8 @@ little-coder prints a notice when this is on, because the guarantee it gives up 
 
 Built something? Open an issue or PR and it goes on this list. These are **community projects, not part of little-coder** — they aren't bundled, reviewed, or supported here, and you should read anything you install.
 
+To measure an external extension with the benchmark harness, point `LC_EXTRA_EXTENSIONS` at its `index.ts` (several paths separated by `:`) and add any tools it registers to the GAIA allow-list with `LC_EXTRA_TOOLS` (comma-separated), for example `LC_EXTRA_EXTENSIONS=~/.config/little-coder/extensions/chopper/index.ts LC_EXTRA_TOOLS=ChopperFull python benchmarks/gaia.py ...`. `benchmarks/rpc_client.py` loads them after the bundled extensions.
+
 | What | By | Where |
 |---|---|---|
 | **Zed / ACP bridge** — run little-coder as an external agent inside Zed via `pi-acp`, with a wrapper that starts and stops `llama-server` alongside it | [@BMorgan1296](https://github.com/BMorgan1296), with [@charly1r](https://github.com/charly1r) | [`docs/zed-acp.md`](zed-acp.md), [svkozak/pi-acp](https://github.com/svkozak/pi-acp), [#58](https://github.com/itayinbarr/little-coder/issues/58) |
