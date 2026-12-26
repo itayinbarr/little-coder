@@ -33,7 +33,7 @@
   "scripts": {
     "pi": "pi",
     "test": "vitest run",
-    "test:py": "python3 -m pytest benchmarks/test_rpc_client.py -q",
+    "test:py": "python3 -m pytest benchmarks/test_rpc_client.py benchmarks/test_gaia_scorer.py -q",
     "typecheck": "tsc --noEmit",
     "build:pi-package": "node scripts/build-pi-package.mjs"
   },
