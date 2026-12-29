@@ -800,6 +800,9 @@ export default function (pi: ExtensionAPI) {
   // prefix survives the turn (issue #73 — see _shared/inject.ts).
   pi.on("before_agent_start", async (event) => {
     if (!pendingSynthesis) return;
+    // The tool guard ends at agent_end. Never restart this as an implementation turn.
+    const opts = (event as any).systemPromptOptions;
+    if (opts) (opts.littleCoder ??= {}).textOnly = true;
 
     const { digest, answers } = pendingSynthesis;
     pendingSynthesis = null;

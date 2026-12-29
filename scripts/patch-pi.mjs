@@ -37,6 +37,8 @@
 //   2. Repair raw control characters inside a JSON-string `edits` argument to
 //      the edit tool, so a multi-line replacement from a small local model is
 //      recoverable instead of deadlocking the run (issue #127).
+//   3. Let the thinking budget interrupt a stream without cancelling the
+//      session's queued continuation (issue #155).
 //
 // Retired with the pi 1.11 bump: the spinner-freeze patch from PR #147. pi now
 // draws the working spinner inside the editor border, and the prompt-history
@@ -212,7 +214,52 @@ const EDIT_REPAIR_PATCHES = [
   },
 ];
 
-export const PATCHES = [...ABORT_MARKER_PATCHES, ...EDIT_REPAIR_PATCHES];
+// Session.abort() stops queue draining too. The budget needs the lower-level
+// Agent.abort(), with the follow-up already in the queue. Use pi's synchronous
+// enqueue path so an async input hook cannot start a new run after settlement.
+// Keep both edits opt-in: either half on its own still performs a normal abort.
+const interrupt = `if (budgetNudge) {
+                    if (this._agentRunAbortRequested || this.agent.signal?.aborted) return;
+                    if (!this.agent.hasQueuedMessages()) void this._queueFollowUp(budgetNudge);
+                    this.agent.abort();
+                    return;
+                }`;
+const TURN_ABORT_PATCHES = [
+  {
+    chunk: true,
+    applied: "interruptForBudget:nudge=>",
+    find: "runner.abortFn()},hasPendingMessages:",
+    replace: "runner.abortFn()},interruptForBudget:nudge=>{runner.assertActive(),runner.abortFn(nudge)},hasPendingMessages:",
+  },
+  {
+    chunk: true,
+    applied: "abort:budgetNudge=>",
+    find: "abort:()=>{if(this._extensionAbortHandler)",
+    replace: `abort:budgetNudge=>{${interrupt}if(this._extensionAbortHandler)`,
+  },
+  {
+    rel: "dist/core/extensions/runner.js",
+    applied: "interruptForBudget: (nudge) =>",
+    find: "runner.abortFn();\n            },\n            hasPendingMessages:",
+    replace: `runner.abortFn();
+            },
+            interruptForBudget: (nudge) => {
+                runner.assertActive();
+                runner.abortFn(nudge);
+            },
+            hasPendingMessages:`,
+  },
+  {
+    rel: "dist/core/agent-session.js",
+    applied: "abort: (budgetNudge) =>",
+    find: "abort: () => {\n                if (this._extensionAbortHandler)",
+    replace: `abort: (budgetNudge) => {
+                ${interrupt}
+                if (this._extensionAbortHandler)`,
+  },
+];
+
+export const PATCHES = [...ABORT_MARKER_PATCHES, ...EDIT_REPAIR_PATCHES, ...TURN_ABORT_PATCHES];
 
 const CHUNK_DIR = join("dist", "bundle", "chunks");
 

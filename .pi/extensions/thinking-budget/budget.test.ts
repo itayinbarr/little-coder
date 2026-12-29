@@ -20,17 +20,9 @@ describe("thinking budget token estimation", () => {
 });
 
 // ── Issue #8 regression coverage (second reproduction, 1.4.3) ───────────────
-// The bug: recovery (setThinkingLevel("off") + sendUserMessage) was deferred to
-// a `turn_end` handler that ran against the module-scope `pi` AFTER ctx.abort()
-// triggered a session replacement → stale `pi` → throw → thinking never turned
-// off + follow-up never sent.
-//
-// The fix: do the whole recovery synchronously in `message_update`, BEFORE
-// ctx.abort(), while `pi` is still live. These tests pin that choreography:
-//   - no `turn_end` handler exists (nothing can run against a stale pi),
-//   - setThinkingLevel + sendUserMessage are ordered strictly before abort,
-//   - thinking is re-asserted off across the restart turn,
-//   - the prior level is restored on the next genuine user input.
+// Recovery must run against a live pi (#8). Stop just the current stream,
+// leaving the session free to drain its continuation (#155). The launcher
+// test exercises the real queue and print-mode settlement.
 
 interface Handler {
   (event: any, ctx: any): Promise<unknown> | unknown;
@@ -54,12 +46,12 @@ function makeHarness(initialLevel = "high") {
       level = l;
       calls.push(`set:${l}`);
     },
-    sendUserMessage(m: string) {
-      followUps.push(m);
-      calls.push("send");
-    },
   };
   const ctx = {
+    interruptForBudget(m: string) {
+      followUps.push(m);
+      calls.push("interrupt");
+    },
     abort() {
       calls.push("abort");
     },
@@ -115,15 +107,14 @@ describe("thinking-budget recovery (issue #8)", () => {
     expect(h.pi.handlers["turn_end"]).toBeUndefined();
   });
 
-  it("on breach, runs the full recovery BEFORE abort and exactly once", async () => {
+  it("on breach, turns thinking off before interrupting the stream", async () => {
     const h = makeHarness();
     setupExtension(h.pi as any);
     await startRun(h);
 
     await fire(h.pi, "message_update", thinkingDelta("x".repeat(1000)), h.ctx);
 
-    // setThinkingLevel("off") and sendUserMessage both happen before abort.
-    expect(h.calls).toEqual(["set:off", "send", "notify", "abort"]);
+    expect(h.calls).toEqual(["set:off", "interrupt", "notify"]);
     expect(h.level()).toBe("off");
     expect(h.followUps).toHaveLength(1);
     expect(h.followUps[0]).toMatch(/thinking budget exceeded/i);
@@ -138,8 +129,61 @@ describe("thinking-budget recovery (issue #8)", () => {
     await fire(h.pi, "message_update", thinkingDelta("y".repeat(1000)), h.ctx);
     await fire(h.pi, "message_update", thinkingDelta("z".repeat(1000)), h.ctx);
 
-    expect(h.calls.filter((c) => c === "abort")).toHaveLength(1);
+    expect(h.calls.filter((c) => c === "interrupt")).toHaveLength(1);
     expect(h.followUps).toHaveLength(1);
+  });
+
+  it("stops if the provider ignores off instead of nudging forever", async () => {
+    const h = makeHarness();
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(40)), h.ctx);
+    await fire(h.pi, "turn_start", {}, h.ctx);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(40)), h.ctx);
+    expect(h.followUps).toHaveLength(1);
+    expect(h.calls.filter(c => c === "abort")).toHaveLength(1);
+  });
+
+  it("does not reset the budget for a prompt queued during streaming", async () => {
+    const h = makeHarness();
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(30)), h.ctx);
+    await fire(h.pi, "input", { source: "interactive", streamingBehavior: "steer" }, h.ctx);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(10)), h.ctx);
+    expect(h.followUps).toHaveLength(1);
+  });
+
+  it("does not restart an already cancelled stream", async () => {
+    const h = makeHarness();
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(40)), {
+      ...h.ctx, signal: AbortSignal.abort(),
+    });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("falls back to an ordinary abort without launcher support", async () => {
+    const h = makeHarness();
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(40)), {
+      ...h.ctx, interruptForBudget: undefined,
+    });
+    expect(h.calls).toEqual(["abort", "notify"]);
+  });
+
+  it("does not turn a guarded plan or report into an implementation run", async () => {
+    const h = makeHarness();
+    setupExtension(h.pi as any);
+    await startRun(h);
+    await fire(h.pi, "before_agent_start", {
+      systemPromptOptions: { littleCoder: { textOnly: true } },
+    }, h.ctx);
+    await fire(h.pi, "message_update", thinkingDelta("x".repeat(40)), h.ctx);
+    expect(h.calls).toEqual(["abort", "notify"]);
+    expect(h.followUps).toEqual([]);
   });
 
   it("does not fire under budget", async () => {
@@ -183,16 +227,14 @@ describe("thinking-budget recovery (issue #8)", () => {
     expect(h.level()).toBe("medium");
   });
 
-  it("our own nudge arriving as extension input does not re-enable thinking (#131)", async () => {
+  it("extension input does not re-enable thinking (#131)", async () => {
     const h = makeHarness("high");
     setupExtension(h.pi as any);
     await startRun(h);
     await fire(h.pi, "message_update", thinkingDelta("x".repeat(1000)), h.ctx); // breach
     expect(h.level()).toBe("off");
 
-    // pi.sendUserMessage emits `input` with source "extension". Treating it as
-    // a new user task restored "high" for the restart turn: the infinite
-    // think/abort loop krisrok reported.
+    // Other extensions may also queue input during recovery.
     await fire(h.pi, "input", { text: h.followUps[0], source: "extension" }, h.ctx);
     expect(h.level()).toBe("off");
     await fire(h.pi, "agent_start", {}, h.ctx);
@@ -241,7 +283,7 @@ describe("thinking-budget resolution", () => {
     const h = makeHarness();
     setupExtension(h.pi as any);
     await runWithProfileBudget(h);
-    expect(h.calls).toContain("abort");
+    expect(h.calls).toContain("interrupt");
     expect(h.notifies[0]).toMatch(/LITTLE_CODER_THINKING_BUDGET=10 overrides the profile's 100/);
   });
 
