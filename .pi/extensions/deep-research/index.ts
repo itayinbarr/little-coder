@@ -328,6 +328,9 @@ export default function (pi: ExtensionAPI) {
   // size, rewriting the system prompt meant reprocessing the whole context.
   pi.on("before_agent_start", async (event) => {
     if (!pendingReport) return;
+    // The tool guard ends at agent_end. Never restart this as an implementation turn.
+    const opts = (event as any).systemPromptOptions;
+    if (opts) (opts.littleCoder ??= {}).textOnly = true;
     const { topic, brief, digest, failedCount } = pendingReport;
     pendingReport = null;
     return injectionResult(
