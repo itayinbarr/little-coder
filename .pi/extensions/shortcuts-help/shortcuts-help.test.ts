@@ -7,7 +7,7 @@ describe("shortcuts-help panelLines", () => {
     const lines = panelLines(80);
     const text = lines.join("\n");
     expect(text).toContain("shortcuts");
-    expect(text).toContain("ctrl-q"); // plan mode (little-coder)
+    expect(text).toContain("f3"); // plan mode (little-coder)
     expect(text).toContain("ctrl-h"); // this panel (little-coder)
     expect(text).toContain("/hotkeys"); // pointer to the authoritative list
   });
@@ -39,7 +39,7 @@ describe("shortcuts-help panelLines", () => {
 
   it("still shows every shortcut at a normal width, via two columns", () => {
     const text = panelLines(120).join("\n");
-    for (const key of ["ctrl-q", "f2", "ctrl-h", "shift-tab", "ctrl-p", "ctrl-t", "ctrl-o", "esc", "/hotkeys"]) {
+    for (const key of ["f3", "f2", "ctrl-h", "shift-tab", "ctrl-p", "ctrl-t", "ctrl-o", "esc", "/hotkeys"]) {
       expect(text, `${key} missing`).toContain(key);
     }
   });

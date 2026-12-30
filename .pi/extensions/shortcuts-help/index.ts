@@ -3,7 +3,7 @@ import { terminalColumns, truncateLineToWidth, visibleWidth } from "../_shared/w
 
 // Shortcuts-help overlay — a ctrl+h toggle that shows a compact, always-current
 // list of the keys worth knowing right below the input (issue #55). New hotkeys
-// keep getting added (plan-mode's ctrl+q, the thinking-level cycle, …) and they
+// keep getting added (plan-mode's f3, the thinking-level cycle, …) and they
 // aren't discoverable to newer users; this panel surfaces them on demand.
 //
 // Why ctrl+h: it's genuinely unbound — neither pi nor the emacs-style editor
@@ -12,7 +12,7 @@ import { terminalColumns, truncateLineToWidth, visibleWidth } from "../_shared/w
 // without shadowing an editor key. Mnemonic: "help".
 //
 // This panel is the *discoverable* view; pi's built-in `/hotkeys` command is the
-// authoritative full reference. Because both little-coder shortcuts (ctrl+q and
+// authoritative full reference. Because both little-coder shortcuts (f3 and
 // this ctrl+h) are registered via pi.registerShortcut() with a description, they
 // also appear automatically in `/hotkeys`'s "Extensions" table.
 
@@ -28,7 +28,7 @@ const WIDGET_KEY = "shortcuts-help";
 // dead key is worse than no panel (issue #74, where the startup header
 // advertised ctrl-r for "more" but pi binds that to ctrl-o).
 const ROWS: ReadonlyArray<readonly [string, string]> = [
-  ["ctrl-q", "toggle plan mode"],
+  ["f3", "toggle plan mode"],
   ["f2", "toggle deep research"],
   ["ctrl-h", "toggle this shortcuts panel"],
   ["shift-tab", "cycle thinking level"],

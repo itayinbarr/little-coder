@@ -73,7 +73,7 @@ export function buildHeader(theme: Theme, width: number): string[] {
     `${dim("/")} commands`,
     `${dim("!")} bash`,
     `${dim("ctrl-o")} more`,
-    `${dim("ctrl-q")} plan`,
+    `${dim("f3")} plan`,
     `${dim("f2")} research`,
     `${dim("ctrl-h")} keys`,
   ].join(sep);
