@@ -24,7 +24,7 @@ const KEEP_PLANNING_CHOICE = "Keep planning (don't implement)";
 
 // Plan Mode — a Claude-Code-style "research, ask, then plan" flow.
 //
-// ctrl+q toggles plan mode (an indicator appears below the input). While it is
+// f3 toggles plan mode (an indicator appears below the input). While it is
 // on, submitting a prompt does NOT run a normal coding turn; instead the
 // extension orchestrates:
 //   1. decompose the request into 1-4 exploration tasks (a reasoning sub-coder),
@@ -39,13 +39,13 @@ const KEEP_PLANNING_CHOICE = "Keep planning (don't implement)";
 // child little-coder (spawned via ../subagent/spawn.ts), and the final plan is
 // injected as a normal turn via pi.sendUserMessage so it lands in the chat.
 //
-// ctrl+q is unbound by pi AND by the emacs-style editor (which claims nearly
-// every other ctrl+<letter> — ctrl+y is its yank/paste, ctrl+a/e line motion,
-// etc.), so the extension can claim it cleanly without a conflict warning or
-// shadowing a built-in (shift+tab stays pi's thinking-level cycle — issue #47).
-// pi runs the terminal in raw mode (flow control off), so ctrl+q arrives as a
-// clean \x11 byte on every terminal — unlike alt+p, which many terminals deliver
-// as a literal "π" rather than ESC+p, so the original binding never fired.
+// f3 is unbound by pi AND by the emacs-style editor, so the extension can claim
+// it cleanly without a conflict warning or shadowing a built-in (shift+tab stays
+// pi's thinking-level cycle — issue #47). ctrl+q cannot be used: pi 1.12 binds
+// it to app.message.followUp on Windows and marks that keybinding reserved, so
+// registerShortcut("ctrl+q") is skipped with an [Extension issues] diagnostic.
+// Function keys are decoded by pi-tui (f1-f12), and deep-research already uses
+// f2 without conflict.
 
 const honey = (s: string) => `\x1b[38;2;225;90;31m${s}\x1b[39m`;
 const gray = (s: string) => `\x1b[90m${s}\x1b[39m`;
@@ -73,7 +73,7 @@ function indicatorLines(): string[] {
   // Cap to terminal width — pi-tui throws on overflow (issue #48). The
   // indicator is short, but truncate for defense in depth so even a narrow
   // terminal (≤ 30 cols) doesn't crash on widget render.
-  const raw = `${honey("◆")} ${honey("PLAN MODE")}  ${gray("(ctrl-q to exit)")}`;
+  const raw = `${honey("◆")} ${honey("PLAN MODE")}  ${gray("(f3 to exit)")}`;
   return [truncateLineToWidth(raw, terminalColumns())];
 }
 
@@ -289,7 +289,7 @@ interface PlanApprovalDeps {
 export function handlePlanApproval(deps: PlanApprovalDeps): boolean {
   if (!deps.approved) {
     deps.ui.notify(
-      "plan not approved — refine your request, or ctrl-q to start another plan",
+      "plan not approved — refine your request, or f3 to start another plan",
       "info",
     );
     return false;
@@ -299,7 +299,7 @@ export function handlePlanApproval(deps: PlanApprovalDeps): boolean {
 
   if (!planText) {
     deps.ui.notify(
-      "plan could not be captured — refine your request or ctrl-q to start another plan",
+      "plan could not be captured — refine your request or f3 to start another plan",
       "warning",
     );
     return false;
@@ -706,13 +706,10 @@ async function orchestrate(
 }
 
 export default function (pi: ExtensionAPI) {
-  // ctrl+q toggles plan mode. pi leaves ctrl+q unbound and the emacs-style editor
-  // doesn't claim it either (ctrl+y is its yank, so binding there both warned and
-  // clobbered paste), so this collides with nothing and shift+tab stays bound to
-  // pi's thinking-level cycle (issue #47). Raw mode disables flow control, so
-  // ctrl+q is a clean \x11 byte on every terminal — unlike alt+p, which many
-  // terminals deliver as a literal "π" rather than ESC+p, so the toggle never fired.
-  pi.registerShortcut("ctrl+q", {
+  // f3 toggles plan mode. It collides with nothing and shift+tab stays bound to
+  // pi's thinking-level cycle (issue #47). ctrl+q is reserved for follow-up on
+  // Windows in pi 1.12, so the old binding was skipped with a startup diagnostic.
+  pi.registerShortcut("f3", {
     description: "Toggle plan mode",
 
     handler: (ctx: any) => {
@@ -905,7 +902,7 @@ export default function (pi: ExtensionAPI) {
 
   // A new/resumed session resets all plan-mode state. It opens in plan mode when
   // launched with --plan-mode / LITTLE_CODER_PLAN_MODE=1 (issue #84), otherwise
-  // off as before; ctrl+q still toggles from there.
+  // off as before; f3 still toggles from there.
   pi.on("session_start", async (_event, ctx) => {
     orchestrating = false;
     planGuardActive = false;

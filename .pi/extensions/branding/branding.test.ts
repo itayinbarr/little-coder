@@ -19,7 +19,7 @@ describe("startup header hints (issue #74)", () => {
 
   it("advertises the two little-coder mode keys", () => {
     const text = headerText();
-    expect(text).toContain("ctrl-q"); // plan mode
+    expect(text).toContain("f3"); // plan mode
     expect(text).toContain("f2"); // deep research
     expect(text).toContain("ctrl-h"); // shortcuts panel
   });

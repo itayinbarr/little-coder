@@ -32,9 +32,9 @@ import { runResearchPhases, type Question } from "./pipeline.ts";
 //   6. save the report to deep-research-<slug>-<ts>.md and exit the mode.
 //
 // f2 is decoded by pi-tui (f1-f12) and is claimed by neither pi's app keybindings,
-// the emacs-style editor, nor another extension (plan-mode owns ctrl+q,
-// shortcuts-help owns ctrl+h — and every other ctrl+<letter> is taken by the app
-// or the editor), so it binds cleanly without a conflict warning.
+// the emacs-style editor, nor another extension (plan-mode owns f3,
+// shortcuts-help owns ctrl+h — and every other ctrl+<letter> is taken by the app,
+// the editor, or reserved like ctrl+q), so it binds cleanly without a conflict warning.
 
 const honey = (s: string) => `\x1b[38;2;225;90;31m${s}\x1b[39m`;
 const gray = (s: string) => `\x1b[90m${s}\x1b[39m`;
